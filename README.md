@@ -1,0 +1,51 @@
+# dsh-goal-verifier
+
+Replaces DeepSeek Harness's built-in `goal-round-driver` with a three-state post-turn verifier (`complete` / `blocked` / `continue`), removes `update_goal` (while keeping `create_goal` and `get_goal`), defers verification while any automatic wake-up source is active, and shows a live waiting indicator with hover details on the Goal bar.
+
+## Compatibility
+
+已验证：DSH 0.2.2-rc.2 / 0.2.2-rc.5（源码与自动化检查，含真实 DSH `AgentLoop`/`GoalService`/`ToolsService`/`LocalJobRegistry`/`tool-jobs` 集成测试）；尚未完成 Desktop 实测。
+
+Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`create_goal` description override is preserved).
+
+## Features
+
+- **Three-state post-turn verifier (`complete` / `blocked` / `continue`)**:
+  - Runs a cache-reusing no-tool `ctx.llm.stream()` verification call after a turn settles (`purpose: 'goal-verifier'`, reusing the session's derived messages, header tools, and `toolHistory()`, without mutating session history).
+  - `complete`: marks the goal complete via `ctx.goals.complete()`.
+  - `blocked`: marks the goal blocked immediately via `ctx.goals.block(..., { code: 'verifier-blocked', message })` — including when the assistant asks the user for confirmation/authorization or hits an unresolvable blocker — without forcing three empty rounds.
+  - `continue`: injects the next `<goal_round>` with the verifier's gap `reason` and `nextAction`.
+  - Skips verification once immediately after an idle `/goal` creation, edit, or resume so work executes before being verified; skips verification while Plan Mode is active; fails closed (`verifier-invalid-output` block or `disarm`) on invalid JSON, tool-call attempts, or transport failures.
+- **Removes `update_goal`, preserves `create_goal` & `get_goal`**:
+  - Applies per-agent `tools.restrict({ deny: ['update_goal'] })` plus a monotonic execution guard, and shadows the `tool:goal` prompt section when goal tools are visible on top-level agents.
+- **Defers on all automatic wake-up sources**:
+  - Defers verification and continuation whenever the session has running subagents (`subagent/start`..`subagent/end`), running/stopping background jobs (`ctx.jobs`: background `bash`, promoted `bash`, `workflow`, PTY), or active scheduled tasks targeting this session (`ctx.schedule`).
+- **Goal bar waiting badge + hover details**:
+  - Inserts a `正在等待自动唤醒` (`Waiting for auto-wakeup`) pill directly to the left of the Goal bar's three right-aligned action buttons whenever auto-wakeup sources are holding the goal.
+  - Hovering (or focusing) the badge opens a body-portaled popover listing every active subagent, background command/job, and scheduled task being waited on. While the verifier itself is running, displays `正在核验目标` (`Verifying goal`).
+
+## Install or update
+
+Install from this checkout into the target profile:
+
+```sh
+dsh plugin --profile web add link:/Users/ibobby/Projects/dsh-plugin/dsh-goal-verifier
+```
+
+For Desktop, quit Desktop first, install with its bundled CLI using `--profile desktop`, then relaunch Desktop and refresh the window. The plugin ships prebuilt JS in `lib/` and requires no build step during installation.
+
+## Configuration (optional)
+
+By default the verifier reuses the session's current provider and model for warm KV prefix-cache reuse. Optional config fields on the `goal-verifier` row in `cordis.patch.yml`:
+
+- `verifierProvider` (`string`, default `""`): optional provider override (must be paired with `verifierModel`).
+- `verifierModel` (`string`, default `""`): optional model override.
+- `maxTokens` (`integer >= 64`, default `1024`): output token cap for verifier JSON responses.
+
+## Development
+
+- `pnpm typecheck` — strict Host + Client TypeScript checks.
+- `pnpm build:runtime` — rebuild `lib/` Host ESM modules and Client `__ModuleLoader__` bundle.
+- `pnpm test` — candidate-built unit, tool-mask, HTTP/SSE, Client, and real-DSH E2E tests.
+- `pnpm check:dist` — verify committed `lib/` matches source, inspect packed tarball, and verify clean tarball + Git installation.
+- `pnpm check` — full `typecheck` + `test` + `check:dist`.

@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { afterEach, describe, it } from 'node:test'
+import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { Context } from '@deepseek-ai/cordis'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import GoalService from '@deepseek-ai/dsh-goal'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore, { Session } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import ToolsService from '@deepseek-ai/dsh-tools'
+import * as goalVerifier from '../lib/index.js'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const contexts = []
+afterEach(async () => {
+  await Promise.allSettled(contexts.splice(0).map(c => c.fiber.dispose()))
+})
+
+function loadClientBundle() {
+  let registration = null
+  runInNewContext(readFileSync(join(root, 'lib/client.js'), 'utf8'), {
+    window: { __ModuleLoader__: { load(value) { registration = value } } },
+  })
+  assert.equal(registration?.id, 'dsh-goal-verifier')
+  const req = createRequire(import.meta.url)
+  return registration.factory(specifier => req(specifier))
+}
+
+describe('HTTP / SSE wait-status API and Client UI bundle', () => {
+  it('enforces loopback security and streams live SSE waiting updates', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolsService)
+    await ctx.plugin(nativeExecutor)
+    await ctx.plugin(GoalService)
+    await ctx.plugin(AgentLoop, { agents: [] })
+    ctx.on('session/flush', () => {})
+
+    const routes = new Map()
+    ctx.provide('webServer', {
+      register(route) {
+        routes.set(`${route.method} ${route.path}`, route)
+        return () => routes.delete(`${route.method} ${route.path}`)
+      },
+    })
+
+    await ctx.plugin(goalVerifier)
+
+    const agent = await ctx.agentLoop.create('session-sse-1', { provider: 'mock', model: 'mock-m' })
+    // Pre-register a subagent so creating the goal enters waiting cleanly without firing an LLM call.
+    ctx.emit('subagent/start', {
+      runId: 'run-live-1',
+      provider: 'spawn',
+      parentSessionId: 'session-sse-1',
+      id: 'child-live-1',
+      local: true,
+    })
+    ctx.goals.create(agent, { objective: 'SSE test' })
+
+    // Reject non-loopback request.
+    const statusRoute = routes.get('GET /api/goal-verifier/status')
+    let forbiddenCode = 0
+    await statusRoute.handler(
+      { url: '/api/goal-verifier/status?session=session-sse-1', socket: { remoteAddress: '10.0.0.5' }, headers: { host: '127.0.0.1:61807' } },
+      { writeHead(c) { forbiddenCode = c }, end() {} },
+    )
+    assert.equal(forbiddenCode, 403)
+
+    // Connect SSE stream and push subagent/start + subagent/end.
+    const eventsRoute = routes.get('GET /api/goal-verifier/events')
+    const req = Object.assign(new EventEmitter(), {
+      url: '/api/goal-verifier/events?session=session-sse-1',
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:61807' },
+    })
+    const chunks = []
+    const res = {
+      writableEnded: false,
+      writeHead() {},
+      flushHeaders() {},
+      write(chunk) { chunks.push(chunk) },
+      end() { this.writableEnded = true },
+    }
+    await eventsRoute.handler(req, res)
+
+    ctx.emit('subagent/start', {
+      runId: 'run-live-1',
+      provider: 'spawn',
+      parentSessionId: 'session-sse-1',
+      id: 'child-live-1',
+      local: true,
+    })
+    ctx.emit('subagent/end', {
+      runId: 'run-live-1',
+      provider: 'spawn',
+      parentSessionId: 'session-sse-1',
+      id: 'child-live-1',
+      local: true,
+      stopReason: 'completed',
+    })
+    req.emit('close')
+
+    const payloads = chunks
+      .filter(c => c.startsWith('data: '))
+      .map(c => JSON.parse(c.slice(6).trim()))
+    assert.ok(payloads.some(p => p.phase === 'waiting' && p.items.length === 1 && p.items[0].kind === 'subagent'))
+    assert.equal(payloads.at(-1).phase, 'idle')
+  })
+
+  it('loads client bundle, formats ZH/EN waiting badge, and locates GoalBar action insertion point', () => {
+    const client = loadClientBundle()
+    assert.equal(typeof client.apply, 'function')
+    assert.deepEqual([...client.inject], ['slots'])
+
+    // Registers into conversation.input.dock
+    const registered = []
+    client.apply({
+      slots: {
+        inject(key, cb) { registered.push({ key, reg: cb() }); return () => {} },
+        register(spec, comp) { return { spec, comp } },
+      },
+    })
+    assert.equal(registered.length, 1)
+    assert.equal(registered[0].key, 'conversation.input.dock')
+    assert.equal(registered[0].reg.spec.id, 'goal-verifier-status')
+
+    // Render WaitStatusBadge in Chinese waiting state
+    const zhLabels = {
+      waitingBadge: '正在等待自动唤醒',
+      verifyingBadge: '正在核验目标',
+      popoverTitle: n => `正在等待以下任务完成后自动唤醒（${n}）`,
+      verifyingTitle: '正在核验当前目标状态',
+      verifyingBody: '核验中',
+      kindSubagent: '子代理',
+      kindJobBash: '后台命令',
+      kindJobWorkflow: '后台工作流',
+      kindJobTerminal: '后台终端',
+      kindJobOther: '后台任务',
+      kindSchedule: '定时唤醒',
+      statusRunning: '运行中',
+      statusStopping: '停止中',
+      statusActive: '等待触发',
+      nextTrigger: '下次唤醒：',
+    }
+    const snapshot = {
+      sessionId: 's1',
+      goalActive: true,
+      phase: 'waiting',
+      items: [
+        { kind: 'subagent', id: 'r1', title: 'code_explorer', detail: 'spawn', status: 'running' },
+        { kind: 'job', id: 'bash-1', jobKind: 'bash', title: 'pnpm test', status: 'running' },
+        { kind: 'schedule', id: 'sc-1', title: '巡检', status: 'active', scheduledAtLocal: '2026-12-11 13:00' },
+      ],
+      updatedAt: 1,
+    }
+    const html = renderToStaticMarkup(React.createElement(client.WaitStatusBadge, { snapshot, labels: zhLabels }))
+    assert.match(html, /正在等待自动唤醒/)
+    assert.match(html, /data-goal-verifier-badge="waiting"/)
+    assert.equal(client.kindLabelFor(snapshot.items[0], zhLabels), '子代理')
+    assert.equal(client.kindLabelFor(snapshot.items[1], zhLabels), '后台命令')
+    assert.equal(client.kindLabelFor(snapshot.items[2], zhLabels), '定时唤醒')
+    assert.equal(client.metaLineFor(snapshot.items[2], zhLabels), '下次唤醒：2026-12-11 13:00')
+
+    // Fake minimal DOM to test findGoalBarActionInsertionPoint in view vs edit mode.
+    const actionsDiv = { tagName: 'DIV', querySelectorAll: sel => sel === 'button' ? [{}, {}, {}] : [] }
+    const barDiv = { lastElementChild: actionsDiv }
+    let hasEditor = false
+    const goalBar = {
+      firstElementChild: barDiv,
+      querySelector: () => (hasEditor ? {} : null),
+    }
+    const dockParent = {
+      parentElement: null,
+      querySelector: sel => (sel === '[data-goal-bar]' ? goalBar : null),
+    }
+    const anchor = { parentElement: dockParent }
+
+    const found = client.findGoalBarActionInsertionPoint(anchor)
+    assert.equal(found?.bar, barDiv)
+    assert.equal(found?.actions, actionsDiv)
+
+    // Inline edit mode suppresses badge insertion.
+    hasEditor = true
+    assert.equal(client.findGoalBarActionInsertionPoint(anchor), null)
+  })
+})

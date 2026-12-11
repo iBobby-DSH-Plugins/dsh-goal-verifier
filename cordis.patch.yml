@@ -1,0 +1,14 @@
+# Replace DSH's built-in goal-round-driver with dsh-goal-verifier.
+#
+# The host half disables update_goal (preserving create_goal and get_goal),
+# defers post-turn goal verification whenever subagents, background jobs,
+# or active session schedules can wake the agent, and runs a cache-reusing
+# three-state verifier (complete / blocked / continue) when the agent settles.
+# The browser half adds a live "正在等待自动唤醒" indicator with hover details
+# to the left of the Goal bar's right-aligned action buttons.
+- id: goal-round-driver
+  disabled: true
+
+- insert:
+    - id: goal-verifier
+      name: 'dsh-goal-verifier'

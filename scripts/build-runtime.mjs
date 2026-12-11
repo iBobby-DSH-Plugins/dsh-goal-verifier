@@ -1,0 +1,45 @@
+import { build } from 'tsdown'
+import { rmSync } from 'node:fs'
+
+// Only this package's generated runtime directory is owned by this build.
+rmSync('lib', { recursive: true, force: true })
+
+await build({
+  entry: [
+    'src/index.ts',
+    'src/driver.ts',
+    'src/verifier.ts',
+    'src/wait-sources.ts',
+    'src/tool-mask.ts',
+    'src/protocol.ts',
+  ],
+  outDir: 'lib',
+  root: 'src',
+  unbundle: true,
+  platform: 'node',
+  format: 'esm',
+  outExtensions: () => ({ js: '.js' }),
+  target: 'node22',
+  sourcemap: true,
+  clean: false,
+  dts: false,
+  deps: { neverBundle: [/.*/] },
+})
+
+await build({
+  entry: ['src/client.tsx'],
+  outDir: 'lib',
+  platform: 'browser',
+  format: 'cjs',
+  target: 'es2022',
+  sourcemap: true,
+  clean: false,
+  dts: false,
+  deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'] },
+  outputOptions: {
+    entryFileNames: 'client.js',
+    banner: 'window.__ModuleLoader__.load({ id: "dsh-goal-verifier", factory: (require) => {',
+    intro: 'var module = { exports: {} }; var exports = module.exports;',
+    footer: 'return module.exports; } });',
+  },
+})
