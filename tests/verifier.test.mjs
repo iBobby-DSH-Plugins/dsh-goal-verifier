@@ -30,11 +30,18 @@ describe('verifier parsing and prompt rendering', () => {
     )
   })
 
-  it('parses fenced markdown JSON and surrounding prose', () => {
+  it('parses fenced markdown JSON, JSON-encoded strings, and surrounding prose', () => {
     const fenced = 'Result:\n```json\n{"decision":"blocked","reason":"需要用户授权","nextAction":""}\n```'
     assert.deepEqual(parseVerifierOutput(fenced), {
       decision: 'blocked',
       reason: '需要用户授权',
+      nextAction: '',
+    })
+
+    const stringWrapped = JSON.stringify('{"decision":"complete","reason":"验证通过","nextAction":""}')
+    assert.deepEqual(parseVerifierOutput(stringWrapped), {
+      decision: 'complete',
+      reason: '验证通过',
       nextAction: '',
     })
   })
@@ -46,21 +53,31 @@ describe('verifier parsing and prompt rendering', () => {
     assert.equal(parseVerifierOutput('{"decision":"continue","reason":"missing work","nextAction":"  "}'), undefined)
   })
 
-  it('renders verifier and continuation prompts with objective and gap guidance', () => {
-    const vPrompt = renderVerifierPrompt(sampleGoal)
+  it('renders ZCode-style verifier and continuation prompts without update_goal or scheduling internals', () => {
+    const escapedGoal = { ...sampleGoal, objective: '修复 <login> & 验证回归测试' }
+    const vPrompt = renderVerifierPrompt(escapedGoal)
     assert.match(vPrompt, /Do NOT call any tools/)
-    assert.match(vPrompt, /修复登录重试并补充回归测试/)
+    assert.match(vPrompt, /<untrusted_objective>\n修复 &lt;login&gt; &amp; 验证回归测试\n<\/untrusted_objective>/)
+    assert.match(vPrompt, /conversational non-task/i)
     assert.match(vPrompt, /"blocked"/)
+    assert.ok(!vPrompt.includes('update_goal'))
 
-    const cBlocks = renderGoalContinuationPrompt(sampleGoal, 2, {
+    const cBlocks = renderGoalContinuationPrompt(escapedGoal, 2, {
       reason: '只改了实现，尚未验证',
       nextAction: '运行回归测试并检查退出码',
     })
     assert.equal(cBlocks[0].type, 'text')
-    assert.match(cBlocks[0].text, /Round: 2\/10/)
-    assert.match(cBlocks[0].text, /只改了实现，尚未验证/)
-    assert.match(cBlocks[0].text, /运行回归测试并检查退出码/)
-    assert.match(cBlocks[0].text, /Do not try to call update_goal/)
+    const text = cBlocks[0].text
+    assert.match(text, /Continue working toward the active session goal\. 运行回归测试并检查退出码/)
+    assert.match(text, /Round: 2\/10/)
+    assert.match(text, /Reason: 只改了实现，尚未验证/)
+    assert.match(text, /Next action: 运行回归测试并检查退出码/)
+    assert.match(text, /<untrusted_objective>\n修复 &lt;login&gt; &amp; 验证回归测试\n<\/untrusted_objective>/)
+    assert.match(text, /completion audit against the actual current state/i)
+    assert.ok(!text.includes('update_goal'))
+    assert.ok(!text.includes('subagents'))
+    assert.ok(!text.includes('background jobs'))
+    assert.ok(!text.includes('scheduled wake-ups'))
   })
 
   it('reuses warm conversation prefix, header tools, and toolHistory without mutating session', async () => {

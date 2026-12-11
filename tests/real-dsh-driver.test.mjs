@@ -133,6 +133,9 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
       if (step === 1) {
         return toolCallChunks('c1', 'create_goal', { objective: '完成核心修复并验证' })
       }
+      if (step === 2) {
+        return toolCallChunks('c2', 'get_goal', {})
+      }
       return textChunks('已完成核心修复并通过全部测试。')
     })
 
@@ -144,6 +147,11 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     assert.ok(verifierReq)
     assert.ok(verifierReq.tools.some(t => t.name === 'create_goal'))
     assert.ok(!verifierReq.tools.some(t => t.name === 'update_goal'))
+    const getGoalSchema = verifierReq.tools.find(t => t.name === 'get_goal')
+    assert.equal(getGoalSchema?.description, 'Read the current session goal and status.')
+    assert.ok(!JSON.stringify(verifierReq.tools).includes('update_goal'))
+    const sysMessages = verifierReq.messages.filter(m => m.role === 'system')
+    assert.ok(!JSON.stringify(sysMessages).includes('update_goal'))
   })
 
   it('immediately blocks on Round 0 when model asks user for decision (no 3-round spin)', async () => {

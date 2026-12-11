@@ -10,7 +10,7 @@ import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
-import { installGoalToolMask, VERIFIER_GOAL_GUIDANCE } from '../lib/tool-mask.js'
+import { GET_GOAL_DESCRIPTION, installGoalToolMask } from '../lib/tool-mask.js'
 
 const contexts = []
 afterEach(async () => {
@@ -64,36 +64,62 @@ async function setupToolsEnv() {
 }
 
 describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal', () => {
-  it('hides update_goal while keeping create_goal and get_goal, and shadows tool:goal prompt', async () => {
+  it('eliminates update_goal from tools, get_goal description, and system prompt, and restores cleanly on dispose', async () => {
     const { ctx, makeAgent, assembledText } = await setupToolsEnv()
     const agent = await makeAgent('session-mask-1')
 
     assert.ok(ctx.tools.get('create_goal', agent))
     assert.ok(ctx.tools.get('get_goal', agent))
     assert.ok(ctx.tools.get('update_goal', agent))
+    assert.match(ctx.tools.get('get_goal', agent)?.description ?? '', /update_goal/)
+    assert.match(await assembledText(agent), /update_goal/)
 
     const disposeMask = installGoalToolMask(ctx)
 
     assert.equal(ctx.tools.get('update_goal', agent), undefined)
     assert.ok(ctx.tools.get('create_goal', agent))
-    assert.ok(ctx.tools.get('get_goal', agent))
-    const schemaNames = ctx.tools.schemas(agent).map(s => s.name)
+    assert.equal(ctx.tools.get('get_goal', agent)?.description, GET_GOAL_DESCRIPTION)
+
+    const schemas = ctx.tools.schemas(agent)
+    const schemaNames = schemas.map(s => s.name)
     assert.ok(!schemaNames.includes('update_goal'))
     assert.ok(schemaNames.includes('create_goal'))
     assert.ok(schemaNames.includes('get_goal'))
+    assert.ok(!JSON.stringify(schemas).includes('update_goal'))
+
+    // Shadowed get_goal keeps the exact underlying executable handler.
+    const getGoalDef = ctx.tools.executable('get_goal', agent)
+    assert.ok(getGoalDef)
+    assert.equal(typeof getGoalDef.execute, 'function')
 
     const denial = ctx.tools.checkGuards({ name: 'update_goal', agent, args: {} })
     assert.ok(denial !== undefined)
-    assert.match(denial.reason, /update_goal is disabled/)
+    assert.ok(!denial.reason.includes('update_goal'))
 
-    const rendered = await assembledText(agent)
-    assert.ok(rendered.includes(VERIFIER_GOAL_GUIDANCE))
-    assert.ok(!rendered.includes('use update_goal action resume'))
+    // Assembled system prompt has empty tool:goal section and zero update_goal anywhere.
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+    const goalSection = assembly.sections.find(s => s.name === 'tool:goal')
+    assert.equal(goalSection?.text, '')
+    const rendered = renderPrompt(assembly)
+    assert.ok(!rendered.includes('update_goal'))
 
     disposeMask()
     assert.ok(ctx.tools.get('update_goal', agent))
-    const restored = await assembledText(agent)
-    assert.ok(!restored.includes(VERIFIER_GOAL_GUIDANCE))
+    assert.match(ctx.tools.get('get_goal', agent)?.description ?? '', /update_goal/)
+    assert.match(await assembledText(agent), /update_goal/)
+  })
+
+  it('replaces upstream tool:goal with empty text when attached to an already-live agent mid-session', async () => {
+    const { ctx, makeAgent, assembledText } = await setupToolsEnv()
+    const agent = await makeAgent('session-mid-upgrade')
+
+    assert.match(await assembledText(agent), /update_goal/)
+    const disposeMask = installGoalToolMask(ctx)
+    assert.ok(!(await assembledText(agent)).includes('update_goal'))
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+    assert.equal(assembly.sections.find(s => s.name === 'tool:goal')?.text, '')
+    disposeMask()
+    assert.match(await assembledText(agent), /update_goal/)
   })
 
   it('preserves a custom create_goal description shadow (dsh-mode-mod compatibility)', async () => {
@@ -107,22 +133,38 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
     const disposeMask = installGoalToolMask(ctx)
     assert.equal(ctx.tools.get('update_goal', agent), undefined)
     assert.equal(ctx.tools.get('create_goal', agent)?.description, customDesc)
+    assert.equal(ctx.tools.get('get_goal', agent)?.description, GET_GOAL_DESCRIPTION)
     disposeMask()
   })
 
-  it('does not leak tool:goal guidance onto presets without goal tools or subagents', async () => {
-    const { ctx, mintScope, makeAgent, assembledText } = await setupToolsEnv()
-    const emptyPreset = { preset: 'web-research' }
-    await mintScope(emptyPreset)
-    const researchAgent = await makeAgent('session-research', {}, emptyPreset)
+  it('suppresses upstream tool:goal on subagents and never leaks get_goal onto restricted presets', async () => {
+    const { ctx, presetKey, mintScope, makeAgent, assembledText } = await setupToolsEnv()
+    const restrictedPreset = { preset: 'restricted-no-goal' }
+    const restrictedScope = await mintScope(restrictedPreset, presetKey)
+    restrictedScope.ctx.tools.restrict({ deny: ['create_goal', 'get_goal', 'update_goal'] })
+
+    const researchAgent = await makeAgent('session-research', {}, restrictedPreset)
     const subAgent = await makeAgent('child-1', { origin: 'subagent', parentSession: 'session-mask-1', delegationDepth: 1 })
 
     const disposeMask = installGoalToolMask(ctx)
-    const researchPrompt = await assembledText(researchAgent)
-    assert.ok(!researchPrompt.includes(VERIFIER_GOAL_GUIDANCE))
-    const subPrompt = await assembledText(subAgent)
-    assert.ok(!subPrompt.includes(VERIFIER_GOAL_GUIDANCE))
+
+    // Restricted preset: get_goal stays hidden (shadow must not bypass parent restriction).
+    assert.equal(ctx.tools.get('get_goal', researchAgent), undefined)
+    assert.equal(ctx.tools.get('update_goal', researchAgent), undefined)
+    assert.ok(!(await assembledText(researchAgent)).includes('update_goal'))
+
+    // Subagent inheriting preset with tool-goal: update_goal hidden, tool:goal suppressed, get_goal cleaned.
     assert.equal(ctx.tools.get('update_goal', subAgent), undefined)
+    assert.equal(ctx.tools.get('get_goal', subAgent)?.description, GET_GOAL_DESCRIPTION)
+    assert.ok(!(await assembledText(subAgent)).includes('update_goal'))
+    assert.ok(!JSON.stringify(ctx.tools.schemas(subAgent)).includes('update_goal'))
+
+    // Late restriction on agent itself immediately withdraws get_goal shadow too.
+    const liftLateDeny = subAgent.ctx.tools.restrict({ deny: ['get_goal'] })
+    assert.equal(ctx.tools.get('get_goal', subAgent), undefined)
+    liftLateDeny()
+    assert.equal(ctx.tools.get('get_goal', subAgent)?.description, GET_GOAL_DESCRIPTION)
+
     disposeMask()
   })
 })

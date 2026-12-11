@@ -16,8 +16,8 @@ Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`creat
   - `blocked`: marks the goal blocked immediately via `ctx.goals.block(..., { code: 'verifier-blocked', message })` — including when the assistant asks the user for confirmation/authorization or hits an unresolvable blocker — without forcing three empty rounds.
   - `continue`: injects the next `<goal_round>` with the verifier's gap `reason` and `nextAction`.
   - Skips verification once immediately after an idle `/goal` creation, edit, or resume so work executes before being verified; skips verification while Plan Mode is active; fails closed (`verifier-invalid-output` block or `disarm`) on invalid JSON, tool-call attempts, or transport failures.
-- **Removes `update_goal`, preserves `create_goal` & `get_goal`**:
-  - Applies per-agent `tools.restrict({ deny: ['update_goal'] })` plus a monotonic execution guard, and shadows the `tool:goal` prompt section when goal tools are visible on top-level agents.
+- **Removes `update_goal` everywhere, preserves `create_goal` & `get_goal`**:
+  - Applies per-agent `tools.restrict({ deny: ['update_goal'] })` plus a monotonic execution guard, replaces `get_goal`'s description with a clean read-only summary (`Read the current session goal and status.`), and suppresses upstream `tool:goal` prompt instructions with empty text across all agents (top-level and subagents).
 - **Defers on all automatic wake-up sources**:
   - Defers verification and continuation whenever the session has running subagents (`subagent/start`..`subagent/end`), running/stopping background jobs (`ctx.jobs`: background `bash`, promoted `bash`, `workflow`, PTY), or active scheduled tasks targeting this session (`ctx.schedule`).
 - **Goal bar waiting badge + hover details**:

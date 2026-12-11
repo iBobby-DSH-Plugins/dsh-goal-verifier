@@ -1,51 +1,33 @@
 /**
- * Per-agent tool mask & prompt guidance replacement:
+ * Per-agent tool mask & upstream prompt/description cleanup:
  * - Hides update_goal from every agent that inherits it (via scoped
  *   tools.restrict({ deny: ['update_goal'] }) + monotonic tools.guard).
- * - Leaves create_goal and get_goal untouched so user-requested goal
- *   creation and third-party create_goal description overrides (e.g.
- *   dsh-mode-mod) keep working cleanly.
- * - Shadows the tool:goal system-prompt section on top-level agents while
- *   goal tools are visible, explaining that post-turn verification manages
- *   complete / blocked / continue transitions automatically.
+ * - Leaves create_goal untouched so user-requested goal creation and
+ *   third-party create_goal description overrides (e.g. dsh-mode-mod) keep
+ *   working cleanly.
+ * - Replaces get_goal's upstream description (which references update_goal)
+ *   with a clean read-only description, only on scopes where get_goal is
+ *   already visible through the agent's full mask chain.
+ * - Suppresses upstream tool:goal system-prompt instructions (text: '')
+ *   on every agent (including subagents) via per-agent scoped section shadow,
+ *   matching ZCode's clean system prompt so no update_goal or goal-driver
+ *   prose leaks into ordinary turns.
  * @module dsh-goal-verifier/tool-mask
  */
 
-import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { bindScopeParent, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, HostContext, SystemPromptServiceLike, ToolsService } from './host-contract.js'
+import type { Agent, HostContext, SystemPromptServiceLike, ToolDefinition, ToolsService } from './host-contract.js'
 
 const UPDATE_GOAL = 'update_goal'
-const CREATE_GOAL = 'create_goal'
 const GET_GOAL = 'get_goal'
 const TOOL_GOAL_SECTION = 'tool:goal'
 
 /**
- * Replacement text for the tool:goal system-prompt section.
- * Directs the model to deliver concrete completion evidence or clearly state
- * any blocker / user decision needed and end its turn, without calling update_goal.
+ * Clean read-only description for get_goal, removing upstream tool-goal's
+ * reference to update_goal while preserving exact tool behavior.
  */
-export const VERIFIER_GOAL_GUIDANCE =
-  'Goal continuation is managed automatically by a post-turn verifier; update_goal is disabled. '
-  + 'Use create_goal and get_goal as advertised, but do not attempt to mark the goal complete, blocked, or paused yourself. '
-  + 'While a goal is active, make concrete progress and verify results against authoritative workspace and tool evidence. '
-  + 'When every requirement is verified complete, summarize the concrete evidence and end your turn. '
-  + 'When you hit an unresolvable blocker or need a user decision or authorization before proceeding, '
-  + 'state the exact blocker or question clearly and end your turn so the verifier can mark the goal blocked and wait for the user. '
-  + 'While any subagent, background job, or scheduled wake-up for this session is still running, do not busy-poll; '
-  + 'end your turn and wait for its automatic completion notice. '
-  + 'After session resume or fork, an active goal is disarmed until the user resumes it.'
-
-function isTopLevelSession(agent: Agent): boolean {
-  const header = agent.session.header as {
-    origin?: string
-    parentSession?: string
-    isSeeded?: boolean
-    delegationDepth?: number
-  }
-  return header.origin !== 'subagent'
-    && (header.parentSession === undefined || (header.isSeeded === true && (header.delegationDepth ?? 0) === 0))
-}
+export const GET_GOAL_DESCRIPTION = 'Read the current session goal and status.'
 
 interface ScopedAgentContext extends Context {
   get(name: 'tools'): ToolsService | undefined
@@ -53,10 +35,10 @@ interface ScopedAgentContext extends Context {
 }
 
 /**
- * Install per-agent update_goal masking and tool:goal prompt shadowing
- * across all current and future live agents.
+ * Install per-agent update_goal masking, get_goal description cleanup, and
+ * empty tool:goal section suppression across all current and future agents.
  * @param ctx - Host plugin context.
- * @returns disposer that lifts every mask, guard, and section shadow.
+ * @returns disposer that lifts every mask, guard, tool shadow, and section shadow.
  */
 export function installGoalToolMask(ctx: HostContext): () => void {
   const tracked = new Map<Agent, { refresh(): void; detach(): void }>()
@@ -85,6 +67,12 @@ export function installGoalToolMask(ctx: HostContext): () => void {
     if (tools === undefined || scope !== agent) return
 
     const disposeEffect = agentCtx.effect(() => {
+      const probe = {}
+      // Own tool registrations bypass the agent's own masks; inspecting through
+      // a child probe ensures get_goal is shadowed only when still admitted by
+      // every restriction along the agent's full scope chain.
+      bindScopeParent(probe, scope)
+
       let releaseMask: (() => void) | undefined
       const liftMask = (): void => {
         const current = releaseMask
@@ -92,32 +80,35 @@ export function installGoalToolMask(ctx: HostContext): () => void {
         current?.()
       }
 
+      let getGoalShadow: { source: ToolDefinition; tool: ToolDefinition; release: () => void } | undefined
+      const releaseGetGoalShadow = (): void => {
+        const current = getGoalShadow
+        getGoalShadow = undefined
+        current?.release()
+      }
+
       // Monotonic guard: even stale or raw calls to update_goal are denied
       // regardless of preset switches or tool registration order.
       const releaseGuard = tools.guard((exec) => {
         if (exec.name !== UPDATE_GOAL) return undefined
         return {
-          reason: 'update_goal is disabled because dsh-goal-verifier manages goal completion and blocking automatically.',
+          reason: 'Goal status updates are managed automatically by the runtime.',
         }
       })
 
-      // Shadow tool:goal on top-level agents; returns empty string whenever
-      // goal tools are not visible (e.g. minimal, web-research, or subagents).
+      // Suppress upstream tool:goal on every live agent (top-level and subagent)
+      // with empty text: omitted on fresh sessions, withdrawn cleanly on
+      // sessions that previously admitted upstream tool:goal.
       const prompt = agentCtx.get('systemPrompt')
-      const releaseSection = prompt !== undefined && isTopLevelSession(agent)
+      const releaseSection = prompt !== undefined
         ? prompt.section({
             name: TOOL_GOAL_SECTION,
             order: prompt.getSectionOrder('TOOL_GOAL'),
-            text: () => {
-              const hasGoalTool = tools.get(CREATE_GOAL, scope) !== undefined
-                || tools.get(GET_GOAL, scope) !== undefined
-              return hasGoalTool ? VERIFIER_GOAL_GUIDANCE : ''
-            },
-            retirement: 'The goal-management tools are no longer available. Their guidance no longer applies.',
+            text: '',
           })
         : undefined
 
-      const refresh = (): void => {
+      const refreshUpdateMask = (): void => {
         const parentScope = scopeParentOf(scope)
         const inherited = tools.get(UPDATE_GOAL, parentScope)
         if (inherited === undefined) {
@@ -132,9 +123,33 @@ export function installGoalToolMask(ctx: HostContext): () => void {
         }
       }
 
+      const refreshGetGoalShadow = (): void => {
+        const source = tools.executable(GET_GOAL, scopeParentOf(scope))
+        const visible = tools.get(GET_GOAL, probe)
+        if (getGoalShadow !== undefined) {
+          if (source === getGoalShadow.source && visible === getGoalShadow.tool) return
+          releaseGetGoalShadow()
+          return // tools/change schedules another sync pass with the shadow removed.
+        }
+        if (source === undefined || source.description === GET_GOAL_DESCRIPTION
+          || visible !== source || tools.get(GET_GOAL, scope) !== source) return
+        const tool: ToolDefinition = { ...source, description: GET_GOAL_DESCRIPTION }
+        try {
+          getGoalShadow = { source, tool, release: tools.register(tool) }
+        } catch (error: unknown) {
+          ctx.logger.warn(`goal-verifier: could not override get_goal description for agent "${agent.id}": ${String(error)}`)
+        }
+      }
+
+      const refresh = (): void => {
+        refreshUpdateMask()
+        refreshGetGoalShadow()
+      }
+
       const detach = (): void => {
         tracked.delete(agent)
         liftMask()
+        releaseGetGoalShadow()
         releaseGuard()
         releaseSection?.()
       }
