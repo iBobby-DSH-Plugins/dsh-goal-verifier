@@ -28,9 +28,16 @@ import type {
   SessionId,
   UserMessage,
 } from './host-contract.js'
-import type { GoalVerifierPhase, GoalVerifierStatusSnapshot, WakeupItem } from './protocol.js'
+import type {
+  GoalVerificationOutcome,
+  GoalVerificationRecord,
+  GoalVerifierPhase,
+  GoalVerifierStatusSnapshot,
+  WakeupItem,
+} from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
-import { renderGoalContinuationPrompt, runGoalVerifier } from './verifier.js'
+import { createVerificationStore } from './verification-store.js'
+import { renderGoalContinuationPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
 interface RoundIdentity {
@@ -59,6 +66,8 @@ interface DriverState {
   skipVerifyOnce: boolean
   /** Active verification abort controller while calling the LLM verifier. */
   verifyAbort: AbortController | undefined
+  /** In-flight verification timeline record currently rendered as 'running'. */
+  activeVerification: GoalVerificationRecord | undefined
   /** Published live status phase for the Goal bar UI. */
   statusPhase: GoalVerifierPhase
   /** Last observed auto-wakeup items deferring this session. */
@@ -106,6 +115,19 @@ function drivable(goal: GoalView | undefined): goal is GoalView {
   return goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
 }
 
+/** Latest completed 1-based Turn number recorded in this session, or 0 if none yet. */
+function latestCompletedTurn(session: Session): number {
+  const events = session.snapshotEvents()
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]
+    if (event?.type === 'turn/end') {
+      const turn = (event.data as { turn?: unknown } | undefined)?.turn
+      if (typeof turn === 'number' && Number.isSafeInteger(turn) && turn > 0) return turn
+    }
+  }
+  return 0
+}
+
 /** Snapshot equality ignoring updatedAt timestamp so SSE avoids redundant pushes. */
 function sameSnapshot(a: GoalVerifierStatusSnapshot | undefined, b: GoalVerifierStatusSnapshot): boolean {
   if (a === undefined) return false
@@ -113,6 +135,12 @@ function sameSnapshot(a: GoalVerifierStatusSnapshot | undefined, b: GoalVerifier
     && a.goalActive === b.goalActive
     && a.phase === b.phase
     && isDeepStrictEqual(a.items, b.items)
+    && isDeepStrictEqual(a.verifications, b.verifications)
+}
+
+export interface GoalVerifierDriverOptions {
+  /** Optional override for $DSH_HOME used by the verification timeline store. */
+  readonly dshHome?: string
 }
 
 export interface GoalVerifierDriverHandle {
@@ -120,17 +148,25 @@ export interface GoalVerifierDriverHandle {
   getStatus(sessionId: string): Promise<GoalVerifierStatusSnapshot>
   /** Subscribe to live status updates for one session id. */
   subscribeStatus(sessionId: string, listener: (snapshot: GoalVerifierStatusSnapshot) => void): () => void
+  /** Flush pending verification timeline persistence writes (for graceful shutdown & tests). */
+  flushStore(sessionId?: string): Promise<void>
 }
 
 export function installGoalVerifierDriver(
   ctx: HostContext,
   config: VerifierConfig | (() => VerifierConfig),
+  options?: GoalVerifierDriverOptions,
 ): GoalVerifierDriverHandle {
   const resolveVerifierConfig = typeof config === 'function' ? config : () => config
   const states = new Map<Agent, DriverState>()
   const waitSources = createWaitSourcesTracker(ctx)
+  const verificationStore = createVerificationStore({
+    ...options?.dshHome !== undefined ? { home: options.dshHome } : {},
+    warn: message => ctx.logger.warn(message),
+  })
   const statusSubscribers = new Map<string, Set<(snapshot: GoalVerifierStatusSnapshot) => void>>()
   const lastPublished = new Map<string, GoalVerifierStatusSnapshot>()
+  let verificationSeq = 0
 
   function stateFor(agent: Agent): DriverState {
     const existing = states.get(agent)
@@ -145,6 +181,7 @@ export function installGoalVerifierDriver(
       stopping: false,
       skipVerifyOnce: false,
       verifyAbort: undefined,
+      activeVerification: undefined,
       statusPhase: 'idle',
       waitingItems: [],
     }
@@ -171,6 +208,7 @@ export function installGoalVerifierDriver(
   }
 
   function buildSnapshot(sessionId: string, itemsOverride?: WakeupItem[]): GoalVerifierStatusSnapshot {
+    const verifications = verificationStore.list(sessionId)
     const agent = ctx.agents.get(sessionId as SessionId)
     if (agent === undefined) {
       return {
@@ -178,6 +216,7 @@ export function installGoalVerifierDriver(
         goalActive: false,
         phase: 'idle',
         items: [],
+        verifications,
         updatedAt: Date.now(),
       }
     }
@@ -195,6 +234,7 @@ export function installGoalVerifierDriver(
         goalActive: false,
         phase: 'idle',
         items: [],
+        verifications,
         updatedAt: Date.now(),
       }
     }
@@ -218,6 +258,7 @@ export function installGoalVerifierDriver(
       goalActive: true,
       phase,
       items,
+      verifications,
       updatedAt: Date.now(),
     }
   }
@@ -244,11 +285,70 @@ export function installGoalVerifierDriver(
     publishStatus(state.agent.session.id, items)
   }
 
+  function beginVerificationRecord(
+    state: DriverState,
+    goal: GoalView,
+    route?: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string },
+  ): GoalVerificationRecord {
+    const sessionId = state.agent.session.id
+    const iteration = verificationStore.nextIteration(sessionId, goal.id)
+    const turn = latestCompletedTurn(state.agent.session)
+    const startedAt = Date.now()
+    verificationSeq += 1
+    const record: GoalVerificationRecord = {
+      id: `${goal.id}:iter:${iteration}:${startedAt}:${verificationSeq}`,
+      goalId: goal.id,
+      revision: goal.revision,
+      iteration,
+      turn,
+      outcome: 'running',
+      ...route?.provider ? { provider: route.provider } : {},
+      ...route?.model ? { model: route.model } : {},
+      ...route?.reasoningEffort ? { reasoningEffort: String(route.reasoningEffort) } : {},
+      startedAt,
+    }
+    state.activeVerification = record
+    verificationStore.upsert(sessionId, record, false)
+    return record
+  }
+
+  function settleVerificationRecord(
+    state: DriverState,
+    recordId: string,
+    patch: {
+      readonly outcome: Exclude<GoalVerificationOutcome, 'running'>
+      readonly provider?: string
+      readonly model?: string
+      readonly reason?: string
+      readonly nextAction?: string
+    },
+  ): void {
+    const active = state.activeVerification
+    if (active === undefined || active.id !== recordId) return
+    state.activeVerification = undefined
+    const finishedAt = Math.max(active.startedAt, Date.now())
+    const settled: GoalVerificationRecord = {
+      ...active,
+      outcome: patch.outcome,
+      ...patch.provider ? { provider: patch.provider } : {},
+      ...patch.model ? { model: patch.model } : {},
+      ...patch.reason ? { reason: patch.reason } : {},
+      ...patch.outcome === 'incomplete' && patch.nextAction ? { nextAction: patch.nextAction } : {},
+      finishedAt,
+    }
+    verificationStore.upsert(state.agent.session.id, settled, true)
+    publishStatus(state.agent.session.id)
+  }
+
   function abortVerification(state: DriverState): void {
+    const active = state.activeVerification
     const controller = state.verifyAbort
-    if (controller === undefined) return
+    if (controller === undefined && active === undefined) return
     state.verifyAbort = undefined
-    controller.abort()
+    if (active !== undefined) {
+      settleVerificationRecord(state, active.id, { outcome: 'cancelled' })
+    }
+    controller?.abort()
     if (state.statusPhase === 'verifying') {
       setDriverStatus(state, 'idle', [])
     }
@@ -385,40 +485,60 @@ export function installGoalVerifierDriver(
     }
 
     // Run three-state post-turn verifier (complete / blocked / continue).
+    const resolvedConfig = resolveVerifierConfig()
+    const routePreview = resolveVerifierRoute(agent, resolvedConfig)
+    const activeRecord = beginVerificationRecord(state, goalAfterWaitCheck, routePreview)
     const abortController = new AbortController()
     state.verifyAbort = abortController
     setDriverStatus(state, 'verifying', [])
     let outcome
     try {
-      outcome = await runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolveVerifierConfig(), abortController.signal)
+      outcome = await runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, abortController.signal)
+    } catch (error: unknown) {
+      settleVerificationRecord(state, activeRecord.id, {
+        outcome: abortController.signal.aborted ? 'cancelled' : 'failed',
+        ...abortController.signal.aborted ? {} : { reason: renderThrown(error) },
+      })
+      throw error
     } finally {
       if (state.verifyAbort === abortController) state.verifyAbort = undefined
     }
 
     if (abortController.signal.aborted || !readyAfterCheckpoint(state)) {
+      settleVerificationRecord(state, activeRecord.id, { outcome: 'cancelled' })
       setDriverStatus(state, 'idle', [])
       return
     }
 
     const latest = currentGoal(state)
     if (!drivable(latest) || latest.id !== goalAfterWaitCheck.id || latest.revision !== goalAfterWaitCheck.revision) {
+      settleVerificationRecord(state, activeRecord.id, { outcome: 'cancelled' })
       setDriverStatus(state, 'idle', [])
       return
     }
 
     // Recheck wait sources right before committing the verdict.
     const postVerifyWaiting = await waitSources.collect(agent)
-    if (!readyAfterCheckpoint(state)) return
+    if (!readyAfterCheckpoint(state)) {
+      settleVerificationRecord(state, activeRecord.id, { outcome: 'cancelled' })
+      return
+    }
     if (postVerifyWaiting.length > 0) {
+      settleVerificationRecord(state, activeRecord.id, { outcome: 'cancelled' })
       setDriverStatus(state, 'waiting', postVerifyWaiting)
       return
     }
 
     if (!outcome.ok) {
       if (outcome.kind === 'aborted') {
+        settleVerificationRecord(state, activeRecord.id, { outcome: 'cancelled' })
         setDriverStatus(state, 'idle', [])
         return
       }
+      settleVerificationRecord(state, activeRecord.id, {
+        outcome: 'failed',
+        reason: outcome.message,
+      })
       if (outcome.kind === 'transport-error' || outcome.kind === 'no-route') {
         ctx.logger.warn(`goal-verifier: verification failed (${outcome.kind}) for "${agent.id}": ${outcome.message}`)
         disarm(state)
@@ -436,6 +556,12 @@ export function installGoalVerifierDriver(
     const { verdict } = outcome
     if (verdict.decision === 'complete') {
       ctx.logger.info(`goal-verifier: marking goal "${latest.id}" complete (${verdict.reason})`)
+      settleVerificationRecord(state, activeRecord.id, {
+        outcome: 'complete',
+        provider: outcome.provider,
+        model: outcome.model,
+        reason: verdict.reason,
+      })
       ctx.goals.complete(agent, goalRef(latest))
       setDriverStatus(state, 'idle', [])
       return
@@ -443,6 +569,12 @@ export function installGoalVerifierDriver(
 
     if (verdict.decision === 'blocked') {
       ctx.logger.info(`goal-verifier: marking goal "${latest.id}" blocked (${verdict.reason})`)
+      settleVerificationRecord(state, activeRecord.id, {
+        outcome: 'blocked',
+        provider: outcome.provider,
+        model: outcome.model,
+        reason: verdict.reason,
+      })
       ctx.goals.block(agent, goalRef(latest), {
         code: 'verifier-blocked',
         message: verdict.reason,
@@ -451,6 +583,24 @@ export function installGoalVerifierDriver(
       return
     }
 
+    if (latest.roundsStarted >= latest.maxGoalRounds) {
+      settleVerificationRecord(state, activeRecord.id, {
+        outcome: 'blocked',
+        provider: outcome.provider,
+        model: outcome.model,
+        reason: `Goal reached its configured limit of ${latest.maxGoalRounds} rounds. ${verdict.reason}`,
+      })
+      queueContinuationRound(state, latest, verdict)
+      return
+    }
+
+    settleVerificationRecord(state, activeRecord.id, {
+      outcome: 'incomplete',
+      provider: outcome.provider,
+      model: outcome.model,
+      reason: verdict.reason,
+      nextAction: verdict.nextAction,
+    })
     queueContinuationRound(state, latest, verdict)
   }
 
@@ -742,6 +892,7 @@ export function installGoalVerifierDriver(
         if (state.run !== undefined) waits.push(state.run)
       }
       await Promise.allSettled(waits)
+      await verificationStore.flush()
       states.clear()
       statusSubscribers.clear()
       lastPublished.clear()
@@ -766,6 +917,9 @@ export function installGoalVerifierDriver(
         set?.delete(listener)
         if (set !== undefined && set.size === 0) statusSubscribers.delete(sessionId)
       }
+    },
+    async flushStore(sessionId?: string): Promise<void> {
+      await verificationStore.flush(sessionId)
     },
   }
 }

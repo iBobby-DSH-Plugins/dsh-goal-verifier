@@ -20,6 +20,12 @@ Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`creat
   - Applies per-agent `tools.restrict({ deny: ['update_goal'] })` plus a monotonic execution guard, replaces `get_goal`'s description with a clean read-only summary (`Read the current session goal and status.`), and suppresses upstream `tool:goal` prompt instructions with empty text across all agents (top-level and subagents).
 - **Defers on all automatic wake-up sources**:
   - Defers verification and continuation whenever the session has running subagents (`subagent/start`..`subagent/end`), running/stopping background jobs (`ctx.jobs`: background `bash`, promoted `bash`, `workflow`, PTY), or active scheduled tasks targeting this session (`ctx.schedule`).
+- **In-conversation goal verification divider (ZCode-style)**:
+  - Mounts into `conversation.chat.turnTail` (ordered below each turn's action icons, outside whole-turn folding) and displays a centered hairline divider anchored to each verified turn:
+    - Live shimmer while checking: `第 N 次迭代 · 目标校验中` (`Iteration N · Verifying goal`).
+    - Settled status transitions in-place: `目标已完成，任务结束`, `目标未完成，任务继续`, `目标已阻塞`, `目标校验已中断`, or `目标校验失败`.
+  - Clicking any divider toggles a compact inline detail panel showing the resolved model route, elapsed duration, verification reason, and next action.
+  - Persists per-session verification timelines atomically under `$DSH_HOME/plugin/data/goal-verifier/verifications/` without mutating DSH's session log format, so dividers restore automatically after refresh or reopening historical sessions.
 - **Goal bar waiting badge + hover details**:
   - Inserts a `正在等待自动唤醒` (`Waiting for auto-wakeup`) pill directly to the left of the Goal bar's three right-aligned action buttons whenever auto-wakeup sources are holding the goal.
   - Hovering (or focusing) the badge opens a body-portaled popover listing every active subagent, background command/job, and scheduled task being waited on. While the verifier itself is running, displays `正在核验目标` (`Verifying goal`).

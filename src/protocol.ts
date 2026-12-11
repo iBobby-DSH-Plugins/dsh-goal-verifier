@@ -32,6 +32,45 @@ export interface WakeupItem {
 /** High-level live driver state for the current session's goal. */
 export type GoalVerifierPhase = 'idle' | 'waiting' | 'verifying'
 
+/** Visible lifecycle state for one post-turn goal verification divider row. */
+export type GoalVerificationOutcome =
+  | 'running'
+  | 'complete'
+  | 'incomplete'
+  | 'blocked'
+  | 'cancelled'
+  | 'failed'
+
+/** One post-turn goal verification timeline entry anchored to a completed Turn. */
+export interface GoalVerificationRecord {
+  /** Stable unique identifier for this verification run. */
+  readonly id: string
+  /** Goal identifier evaluated by this check. */
+  readonly goalId: string
+  /** Goal revision when this check started. */
+  readonly revision: number
+  /** 1-based verification iteration counter owned by the verifier lifecycle per goalId. */
+  readonly iteration: number
+  /** 1-based DSH Turn number that just completed and anchors this divider. */
+  readonly turn: number
+  /** Current verification state or terminal outcome. */
+  readonly outcome: GoalVerificationOutcome
+  /** Resolved provider id used for this verification call. */
+  readonly provider?: string
+  /** Resolved model id used for this verification call. */
+  readonly model?: string
+  /** Resolved reasoning effort used for this verification call, when explicitly set. */
+  readonly reasoningEffort?: string
+  /** Evidence-based reason, blocker explanation, or failure message once settled. */
+  readonly reason?: string
+  /** Smallest next action suggested when outcome is 'incomplete'. */
+  readonly nextAction?: string
+  /** Epoch milliseconds when verification started. */
+  readonly startedAt: number
+  /** Epoch milliseconds when verification settled (omitted while running). */
+  readonly finishedAt?: number
+}
+
 /** Snapshot returned by GET /api/goal-verifier/status and pushed via SSE. */
 export interface GoalVerifierStatusSnapshot {
   /** Session id queried. */
@@ -42,6 +81,8 @@ export interface GoalVerifierStatusSnapshot {
   readonly phase: GoalVerifierPhase
   /** Active auto-wakeup items currently deferring verification (empty unless waiting). */
   readonly items: readonly WakeupItem[]
+  /** Ordered post-turn verification timeline records for this session (live + persisted). */
+  readonly verifications: readonly GoalVerificationRecord[]
   /** Epoch milliseconds when this snapshot was produced. */
   readonly updatedAt: number
 }

@@ -232,7 +232,7 @@ function freezeDeep<T>(value: T): T {
 }
 
 /** Resolve provider/model/effort using dedicated verifier config, else latest routed header, else agent options. */
-function resolveVerifierRoute(
+export function resolveVerifierRoute(
   agent: Agent,
   config: VerifierConfig,
 ): { readonly provider: string; readonly model: string; readonly reasoningEffort?: ReasoningEffortId } | undefined {

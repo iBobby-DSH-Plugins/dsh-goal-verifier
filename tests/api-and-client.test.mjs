@@ -127,7 +127,7 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(typeof client.apply, 'function')
     assert.deepEqual([...client.inject], ['slots'])
 
-    // Registers into conversation.input.dock and settings.models.footer
+    // Registers into conversation.input.dock, conversation.chat.turnTail, and settings.models.footer
     const registered = []
     client.apply({
       slots: {
@@ -135,11 +135,102 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
         register(spec, comp) { return { spec, comp } },
       },
     })
-    assert.equal(registered.length, 2)
+    assert.equal(registered.length, 3)
     assert.equal(registered[0].key, 'conversation.input.dock')
     assert.equal(registered[0].reg.spec.id, 'goal-verifier-status')
-    assert.equal(registered[1].key, 'settings.models.footer')
-    assert.equal(registered[1].reg.spec.id, 'goal-verifier-model')
+    assert.equal(registered[1].key, 'conversation.chat.turnTail')
+    assert.equal(registered[1].reg.spec.id, 'goal-verifier-turn-divider')
+    assert.equal(registered[2].key, 'settings.models.footer')
+    assert.equal(registered[2].reg.spec.id, 'goal-verifier-model')
+
+    // Goal verification divider formatting & SSR rendering across all lifecycle states.
+    assert.equal(client.formatVerificationRoute({ provider: 'zai', model: 'glm-5', reasoningEffort: 'low' }), 'zai / glm-5 (low)')
+    assert.equal(client.formatVerificationDuration(1000, 4400), '3.4s')
+    assert.equal(client.formatVerificationDuration(1000, 1020), '<0.1s')
+    assert.equal(client.formatVerificationDuration(1000, 73000), '1m 12s')
+    assert.equal(client.formatVerificationDuration(1000, undefined), '')
+
+    const emptyTurnHtml = renderToStaticMarkup(React.createElement(client.GoalVerificationTurnList, {
+      turn: 1,
+      records: [],
+      labels: client.LABELS_ZH,
+    }))
+    assert.equal(emptyTurnHtml, '')
+
+    const runningHtml = renderToStaticMarkup(React.createElement(client.GoalVerificationDividerItem, {
+      record: {
+        id: 'g1:iter:1',
+        goalId: 'g1',
+        revision: 1,
+        iteration: 1,
+        turn: 1,
+        outcome: 'running',
+        provider: 'zai',
+        model: 'glm-5',
+        startedAt: 1000,
+      },
+      labels: client.LABELS_ZH,
+    }))
+    assert.match(runningHtml, /第 1 次迭代/)
+    assert.match(runningHtml, /目标校验中/)
+    assert.match(runningHtml, /dgv-divider-label-running/)
+    assert.doesNotMatch(runningHtml, /dgv-divider-icon/)
+
+    const incompleteExpandedHtml = renderToStaticMarkup(React.createElement(client.GoalVerificationTurnList, {
+      turn: 1,
+      records: [{
+        id: 'g1:iter:1',
+        goalId: 'g1',
+        revision: 1,
+        iteration: 1,
+        turn: 1,
+        outcome: 'incomplete',
+        provider: 'zai',
+        model: 'glm-5',
+        reasoningEffort: 'low',
+        reason: 'Tests were not run yet.',
+        nextAction: 'Run pnpm test',
+        startedAt: 1000,
+        finishedAt: 4200,
+      }],
+      labels: client.LABELS_ZH,
+      defaultExpanded: true,
+    }))
+    assert.match(incompleteExpandedHtml, /目标未完成，任务继续/)
+    assert.match(incompleteExpandedHtml, /dgv-divider-icon/)
+    assert.ok(incompleteExpandedHtml.includes('zai / glm-5 (low)'))
+    assert.match(incompleteExpandedHtml, /3.2s/)
+    assert.match(incompleteExpandedHtml, /Tests were not run yet./)
+    assert.match(incompleteExpandedHtml, /Run pnpm test/)
+
+    for (const [outcome, zhPattern, enPattern] of [
+      ['complete', /目标已完成，任务结束/, /Goal complete, ending task/],
+      ['blocked', /目标已阻塞/, /Goal blocked/],
+      ['cancelled', /目标校验已中断/, /Goal verification interrupted/],
+      ['failed', /目标校验失败/, /Goal verification failed/],
+    ]) {
+      const rec = {
+        id: `g1:${outcome}`,
+        goalId: 'g1',
+        revision: 1,
+        iteration: 2,
+        turn: 2,
+        outcome,
+        reason: `detail-${outcome}`,
+        startedAt: 1000,
+        finishedAt: 2500,
+      }
+      const zhHtml = renderToStaticMarkup(React.createElement(client.GoalVerificationDividerItem, {
+        record: rec,
+        labels: client.LABELS_ZH,
+      }))
+      const enHtml = renderToStaticMarkup(React.createElement(client.GoalVerificationDividerItem, {
+        record: rec,
+        labels: client.LABELS_EN,
+      }))
+      assert.match(zhHtml, zhPattern)
+      assert.match(enHtml, enPattern)
+    }
 
     // Model key encoding & GoalVerifierModelCardView SSR rendering (follow, custom + efforts, unavailable)
     const encoded = client.encodeModelKey('zai', 'glm-5')

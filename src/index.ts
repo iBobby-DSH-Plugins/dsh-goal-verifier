@@ -33,7 +33,7 @@ import type { VerifierConfig } from './verifier.js'
 
 export { GET_GOAL_DESCRIPTION, installGoalToolMask } from './tool-mask.js'
 export { createWaitSourcesTracker, compactLabel } from './wait-sources.js'
-export { DEFAULT_VERIFIER_CONFIG, escapeGoalPromptText, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, runGoalVerifier } from './verifier.js'
+export { DEFAULT_VERIFIER_CONFIG, escapeGoalPromptText, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
 export { installGoalVerifierDriver } from './driver.js'
 export {
   dshHome,
@@ -43,9 +43,20 @@ export {
   resolveEffectiveSelection,
   writeStoredVerifierModel,
 } from './model-config-store.js'
+export {
+  createVerificationStore,
+  parseStoredVerifications,
+  readSessionVerificationsSync,
+  verificationStoreDir,
+  verificationStoreFilePath,
+  writeSessionVerifications,
+} from './verification-store.js'
+export type { StoredSessionVerifications, VerificationTimelineStore } from './verification-store.js'
 export type { PluginVerifierDefaults, StoredVerifierModelConfig } from './model-config-store.js'
-export type { GoalVerifierDriverHandle } from './driver.js'
+export type { GoalVerifierDriverHandle, GoalVerifierDriverOptions } from './driver.js'
 export type {
+  GoalVerificationOutcome,
+  GoalVerificationRecord,
   GoalVerifierPhase,
   GoalVerifierStatusSnapshot,
   VerifierCatalogModel,

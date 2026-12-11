@@ -11,7 +11,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const mode = process.argv[2] ?? 'all'
 assert.ok(['all', 'test', 'dist'].includes(mode), 'expected all, test or dist')
 
-function run(command, args, cwd) { execFileSync(command, args, { cwd, stdio: 'inherit' }) }
+function run(command, args, cwd, extraEnv) { execFileSync(command, args, { cwd, stdio: 'inherit', ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}) }) }
 function files(dir) {
   if (!existsSync(dir)) return []
   return readdirSync(dir, { withFileTypes: true }).filter(entry => entry.name !== '.DS_Store').flatMap(entry => entry.isDirectory()
@@ -35,7 +35,7 @@ try {
   if (mode !== 'dist') {
     const testFiles = globSync('tests/*.test.mjs', { cwd: candidate }).sort()
     assert.ok(testFiles.length > 0, 'expected at least one test file under tests/*.test.mjs')
-    run(process.execPath, ['--test', ...testFiles], candidate)
+    run(process.execPath, ['--test', ...testFiles], candidate, { DSH_HOME: join(scratch, 'dsh-home') })
   }
   if (mode !== 'test') {
     const expected = files(join(candidate, 'lib'))

@@ -7,7 +7,12 @@
  *    whenever the goal is waiting on subagents, background jobs, or session
  *    schedules. Hovering the badge opens a body-portaled popover detailing each
  *    active auto-wakeup source.
- * 2. Mounts a "目标检验模型" (Goal verification model) card in
+ * 2. Mounts a ZCode-style post-turn goal verification divider in
+ *    conversation.chat.turnTail (ordered below MessageIconActions) showing live
+ *    shimmering verification progress ("第 N 次迭代 · 目标校验中") and settled
+ *    outcomes with click-to-expand summary details, backed by a shared
+ *    reference-counted per-session SSE/status store.
+ * 3. Mounts a "目标检验模型" (Goal verification model) card in
  *    settings.models.footer (bottom of Settings -> Models) so users can pick a
  *    dedicated model and optional reasoning effort for post-turn goal
  *    verification instead of always following the current session model.
@@ -17,6 +22,8 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import type {
+  GoalVerificationOutcome,
+  GoalVerificationRecord,
   GoalVerifierStatusSnapshot,
   VerifierCatalogProvider,
   VerifierModelConfigResponse,
@@ -38,6 +45,13 @@ interface GoalProjectionValue {
 interface DockSlotProps {
   readonly sessionId?: string
   readonly useProjection?: (key: string) => GoalProjectionValue | null | undefined
+}
+
+interface TurnTailSlotProps {
+  readonly sessionId?: string
+  readonly turn?: {
+    readonly turn?: number
+  }
 }
 
 interface RemoteBusLike {
@@ -95,6 +109,18 @@ export const LABELS_ZH = {
   modelSaved: '已保存',
   modelLoadError: '无法读取目标检验模型配置',
   modelSaveError: '保存目标检验模型配置失败',
+  verifyIteration: (count: number) => `第 ${count} 次迭代`,
+  verifyChecking: '目标校验中',
+  verifyComplete: '目标已完成，任务结束',
+  verifyIncomplete: '目标未完成，任务继续',
+  verifyBlocked: '目标已阻塞',
+  verifyCancelled: '目标校验已中断',
+  verifyFailed: '目标校验失败',
+  verifyRunningDetail: '正在根据当前对话与工具证据校验目标完成情况…',
+  verifyReasonLabel: '校验说明',
+  verifyNextActionLabel: '下一步行动',
+  verifyModelLabel: '检验模型',
+  verifyDurationLabel: '耗时',
 }
 
 export const LABELS_EN = {
@@ -139,6 +165,18 @@ export const LABELS_EN = {
   modelSaved: 'Saved',
   modelLoadError: 'Failed to load goal verification model settings',
   modelSaveError: 'Failed to save goal verification model settings',
+  verifyIteration: (count: number) => `Iteration ${count}`,
+  verifyChecking: 'Verifying goal',
+  verifyComplete: 'Goal complete, ending task',
+  verifyIncomplete: 'Goal incomplete, continuing',
+  verifyBlocked: 'Goal blocked',
+  verifyCancelled: 'Goal verification interrupted',
+  verifyFailed: 'Goal verification failed',
+  verifyRunningDetail: 'Evaluating goal completion against the conversation and tool evidence…',
+  verifyReasonLabel: 'Reason',
+  verifyNextActionLabel: 'Next action',
+  verifyModelLabel: 'Model',
+  verifyDurationLabel: 'Duration',
 }
 
 export type Labels = typeof LABELS_ZH
@@ -215,6 +253,30 @@ const STYLE_CSS = [
   '.dgv-settings-warn { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label, #f59e0b); }',
   '.dgv-settings-saved { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-success-primary, #22c55e); }',
   '.dgv-settings-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary, #ef4444); display: flex; align-items: center; gap: 8px; }',
+  /* In-conversation ZCode-style goal verification divider (order: 99 places it below MessageIconActions in TurnTailNodeView) */
+  '.dgv-turn-dividers { order: 99; display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; margin-top: -2px; }',
+  '.dgv-divider-item { display: flex; flex-direction: column; width: 100%; min-width: 0; }',
+  '.dgv-divider-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; padding: 4px 0; border: none; background: transparent; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.55)); font: inherit; font-size: var(--dsh-content-font-size-secondary, 13px); line-height: calc(20px + var(--dsh-content-font-delta, 0px)); text-align: center; }',
+  '.dgv-divider-btn { cursor: pointer; border-radius: var(--dsw-radius-sm, 6px); transition: color 120ms ease; }',
+  '.dgv-divider-btn:hover, .dgv-divider-btn:focus-visible { color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.82)); outline: none; }',
+  '.dgv-divider-btn:hover .dgv-divider-label-static, .dgv-divider-btn:focus-visible .dgv-divider-label-static { text-decoration: underline; text-underline-offset: 4px; }',
+  '.dgv-divider-line { flex: 1 1 0; min-width: 24px; border-top: 0.5px solid var(--dsw-alias-border-l2, rgba(255,255,255,0.14)); }',
+  '.dgv-divider-caption { flex: 0 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; max-width: 85%; }',
+  '.dgv-divider-icon { flex: none; width: calc(14px + var(--dsh-content-font-delta, 0px)); height: calc(14px + var(--dsh-content-font-delta, 0px)); color: currentColor; }',
+  '.dgv-divider-chevron { flex: none; width: 12px; height: 12px; opacity: 0.55; transition: transform 140ms ease, opacity 120ms ease; }',
+  '.dgv-divider-btn:hover .dgv-divider-chevron, .dgv-divider-btn:focus-visible .dgv-divider-chevron, .dgv-divider-chevron-open { opacity: 0.9; }',
+  '.dgv-divider-chevron-open { transform: rotate(90deg); }',
+  '.dgv-divider-label-static { min-width: 0; overflow-wrap: anywhere; }',
+  '.dgv-divider-label-running { display: inline-block; min-width: 0; overflow-wrap: anywhere; font-weight: 500; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.78)); background: linear-gradient(90deg, var(--dsw-alias-label-primary, #f3f4f6) 0%, var(--dsw-alias-label-primary, #f3f4f6) 34%, color-mix(in srgb, var(--dsw-alias-label-primary, #f3f4f6) 24%, transparent) 50%, var(--dsw-alias-label-primary, #f3f4f6) 66%, var(--dsw-alias-label-primary, #f3f4f6) 100%); background-size: 300% 100%; background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; animation: dgv-gradient-flow 3.2s linear infinite; will-change: background-position; }',
+  '@keyframes dgv-gradient-flow { 0% { background-position: 100% 0; } 55% { background-position: 0% 0; } 100% { background-position: 0% 0; } }',
+  '@media (prefers-reduced-motion: reduce) { .dgv-divider-label-running { animation: none; background: none; -webkit-text-fill-color: currentColor; } }',
+  '.dgv-divider-panel { margin: 4px auto 2px; width: 100%; max-width: 600px; box-sizing: border-box; padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); border: 0.5px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); background: var(--dsw-alias-settings-card-fill, rgba(255,255,255,0.03)); color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.78)); font-size: 12px; line-height: 18px; display: flex; flex-direction: column; gap: 6px; text-align: left; }',
+  '.dgv-divider-panel-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.56)); }',
+  '.dgv-divider-panel-kv { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }',
+  '.dgv-divider-panel-section { display: flex; flex-direction: column; gap: 2px; }',
+  '.dgv-divider-panel-heading { font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
+  '.dgv-divider-panel-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary, #f3f4f6); }',
+  '.dgv-divider-panel-note { margin: 0; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.72)); }',
 ].join('\n')
 
 let styleRefCount = 0
@@ -438,53 +500,406 @@ export function WaitStatusBadge({
   )
 }
 
-/** Session-scoped dock controller: subscribes to Host SSE and portals badge into GoalBar. */
-export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotProps) {
-  const anchorRef = useRef<HTMLSpanElement | null>(null)
-  const labels = useActiveLabels()
-  const [snapshot, setSnapshot] = useState<GoalVerifierStatusSnapshot | null>(null)
-  const [portalTarget, setPortalTarget] = useState<HTMLSpanElement | null>(null)
+interface SessionStatusEntry {
+  snapshot: GoalVerifierStatusSnapshot | null
+  receivedSse: boolean
+  listeners: Set<() => void>
+  source: EventSource | null
+  abort: AbortController | null
+  refCount: number
+}
 
-  const projection = useProjection ? useProjection('goal') : undefined
-  const projectedActive = projection?.goal?.phase === 'active'
+const sessionStatusRegistry = new Map<string, SessionStatusEntry>()
+const EMPTY_VERIFICATIONS: readonly GoalVerificationRecord[] = []
 
-  // Subscribe to live status from Host SSE (with initial fetch fallback).
-  useEffect(() => {
-    if (!sessionId) {
-      setSnapshot(null)
-      return
+function notifySessionEntry(entry: SessionStatusEntry): void {
+  for (const listener of [...entry.listeners]) {
+    try { listener() } catch { /* ignore subscriber error */ }
+  }
+}
+
+function getSessionStatusSnapshot(sessionId: string | undefined): GoalVerifierStatusSnapshot | null {
+  if (!sessionId) return null
+  return sessionStatusRegistry.get(sessionId)?.snapshot ?? null
+}
+
+/**
+ * Reference-counted per-session SSE/status subscription shared by GoalBar and
+ * every TurnTailNodeView divider in the same session (one EventSource per session).
+ */
+function subscribeSessionStatus(sessionId: string, listener: () => void): () => void {
+  let entry = sessionStatusRegistry.get(sessionId)
+  if (entry === undefined) {
+    const abort = typeof AbortController !== 'undefined' ? new AbortController() : null
+    entry = {
+      snapshot: null,
+      receivedSse: false,
+      listeners: new Set(),
+      source: null,
+      abort,
+      refCount: 0,
     }
-    let cancelled = false
+    sessionStatusRegistry.set(sessionId, entry)
+
     const statusUrl = resolveApiUrl(`/api/goal-verifier/status?session=${encodeURIComponent(sessionId)}`)
     const eventsUrl = resolveApiUrl(`/api/goal-verifier/events?session=${encodeURIComponent(sessionId)}`)
 
-    const applySnapshot = (next: GoalVerifierStatusSnapshot) => {
-      if (!cancelled) setSnapshot(next)
+    if (typeof fetch === 'function') {
+      fetch(statusUrl, abort ? { signal: abort.signal } : undefined)
+        .then(res => (res.ok ? res.json() : null))
+        .then((data: GoalVerifierStatusSnapshot | null) => {
+          if (data === null || entry === undefined || entry.refCount === 0 || entry.receivedSse) return
+          entry.snapshot = data
+          notifySessionEntry(entry)
+        })
+        .catch(() => {})
     }
 
-    fetch(statusUrl)
-      .then(res => (res.ok ? res.json() : null))
-      .then((data: GoalVerifierStatusSnapshot | null) => { if (data !== null) applySnapshot(data) })
-      .catch(() => {})
-
-    let source: EventSource | null = null
     if (typeof EventSource !== 'undefined') {
-      source = new EventSource(eventsUrl)
+      const source = new EventSource(eventsUrl)
+      entry.source = source
       source.onmessage = (event) => {
+        if (entry === undefined || entry.refCount === 0) return
         try {
           const parsed = JSON.parse(event.data) as GoalVerifierStatusSnapshot
-          applySnapshot(parsed)
+          entry.receivedSse = true
+          entry.snapshot = parsed
+          notifySessionEntry(entry)
         } catch {
           // Ignore malformed keepalive frames.
         }
       }
     }
+  }
 
-    return () => {
-      cancelled = true
-      source?.close()
+  entry.refCount += 1
+  entry.listeners.add(listener)
+
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const current = sessionStatusRegistry.get(sessionId)
+    if (current === undefined) return
+    current.listeners.delete(listener)
+    current.refCount = Math.max(0, current.refCount - 1)
+    if (current.refCount === 0) {
+      current.abort?.abort()
+      current.source?.close()
+      sessionStatusRegistry.delete(sessionId)
     }
+  }
+}
+
+function useSessionStatus(sessionId: string | undefined): GoalVerifierStatusSnapshot | null {
+  const [snapshot, setSnapshot] = useState<GoalVerifierStatusSnapshot | null>(() => getSessionStatusSnapshot(sessionId))
+  useEffect(() => {
+    if (!sessionId) {
+      setSnapshot(null)
+      return
+    }
+    setSnapshot(getSessionStatusSnapshot(sessionId))
+    return subscribeSessionStatus(sessionId, () => {
+      setSnapshot(getSessionStatusSnapshot(sessionId))
+    })
   }, [sessionId])
+  return snapshot
+}
+
+function sameTurnVerifications(
+  left: readonly GoalVerificationRecord[],
+  right: readonly GoalVerificationRecord[],
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]
+    const b = right[i]
+    if (a === undefined || b === undefined) return false
+    if (a.id !== b.id
+      || a.outcome !== b.outcome
+      || a.iteration !== b.iteration
+      || a.turn !== b.turn
+      || a.provider !== b.provider
+      || a.model !== b.model
+      || a.reasoningEffort !== b.reasoningEffort
+      || a.reason !== b.reason
+      || a.nextAction !== b.nextAction
+      || a.startedAt !== b.startedAt
+      || a.finishedAt !== b.finishedAt) {
+      return false
+    }
+  }
+  return true
+}
+
+function selectTurnVerifications(
+  snapshot: GoalVerifierStatusSnapshot | null,
+  turnNumber: number | undefined,
+): readonly GoalVerificationRecord[] {
+  if (snapshot === null || turnNumber === undefined || turnNumber <= 0) return EMPTY_VERIFICATIONS
+  const list = snapshot.verifications
+  if (!Array.isArray(list) || list.length === 0) return EMPTY_VERIFICATIONS
+  const matched = list.filter(record => record.turn === turnNumber)
+  return matched.length === 0 ? EMPTY_VERIFICATIONS : matched
+}
+
+function useTurnVerifications(
+  sessionId: string | undefined,
+  turnNumber: number | undefined,
+): readonly GoalVerificationRecord[] {
+  const [records, setRecords] = useState<readonly GoalVerificationRecord[]>(() =>
+    selectTurnVerifications(getSessionStatusSnapshot(sessionId), turnNumber),
+  )
+  const latestRef = useRef(records)
+  latestRef.current = records
+
+  useEffect(() => {
+    if (!sessionId || turnNumber === undefined || turnNumber <= 0) {
+      if (latestRef.current.length > 0) setRecords(EMPTY_VERIFICATIONS)
+      return
+    }
+    const sync = () => {
+      const next = selectTurnVerifications(getSessionStatusSnapshot(sessionId), turnNumber)
+      if (!sameTurnVerifications(latestRef.current, next)) {
+        setRecords(next)
+      }
+    }
+    sync()
+    return subscribeSessionStatus(sessionId, sync)
+  }, [sessionId, turnNumber])
+
+  return records
+}
+
+/** Localized status caption for one verification divider outcome. */
+export function outcomeLabelFor(outcome: GoalVerificationOutcome, labels: Labels): string {
+  switch (outcome) {
+    case 'running': return labels.verifyChecking
+    case 'complete': return labels.verifyComplete
+    case 'incomplete': return labels.verifyIncomplete
+    case 'blocked': return labels.verifyBlocked
+    case 'cancelled': return labels.verifyCancelled
+    case 'failed': return labels.verifyFailed
+  }
+}
+
+/** Format resolved verifier route as "provider / model" (with optional effort suffix). */
+export function formatVerificationRoute(record: Pick<GoalVerificationRecord, 'provider' | 'model' | 'reasoningEffort'>): string {
+  const base = record.provider && record.model
+    ? `${record.provider} / ${record.model}`
+    : record.model || record.provider || ''
+  if (!base) return ''
+  return record.reasoningEffort ? `${base} (${record.reasoningEffort})` : base
+}
+
+/** Format settled verification elapsed duration cleanly (e.g. "3.4s", "1m 12s"). */
+export function formatVerificationDuration(startedAt: number, finishedAt: number | undefined): string {
+  if (finishedAt === undefined || finishedAt < startedAt) return ''
+  const ms = finishedAt - startedAt
+  if (ms < 100) return '<0.1s'
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  const totalSeconds = Math.round(ms / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+}
+
+function GoalMarkerIcon() {
+  return (
+    <svg
+      className="dgv-divider-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 13V2l8 4-8 4" />
+      <path d="M20.561 10.222a9 9 0 1 1-12.55-5.29" />
+      <path d="M8.002 9.997a5 5 0 1 0 8.9 2.02" />
+    </svg>
+  )
+}
+
+function ChevronIcon({ open }: { readonly open: boolean }) {
+  return (
+    <svg
+      className={open ? 'dgv-divider-chevron dgv-divider-chevron-open' : 'dgv-divider-chevron'}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  )
+}
+
+/**
+ * Pure ZCode-style centered hairline divider for one post-turn goal verification
+ * record, with shimmer text while running and click-to-expand details.
+ */
+export function GoalVerificationDividerItem({
+  record,
+  labels,
+  defaultExpanded = false,
+}: {
+  readonly record: GoalVerificationRecord
+  readonly labels: Labels
+  readonly defaultExpanded?: boolean
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const running = record.outcome === 'running'
+  const iterationText = labels.verifyIteration(record.iteration)
+  const statusText = outcomeLabelFor(record.outcome, labels)
+  const routeText = formatVerificationRoute(record)
+  const durationText = formatVerificationDuration(record.startedAt, record.finishedAt)
+  const hasDetails = running || Boolean(record.reason || record.nextAction || routeText || durationText)
+
+  const inner = (
+    <>
+      <span className="dgv-divider-line" aria-hidden="true" />
+      <span className="dgv-divider-caption">
+        {running ? null : <GoalMarkerIcon />}
+        <span className={running ? 'dgv-divider-label-running' : 'dgv-divider-label-static'}>
+          <span>{iterationText}</span>
+          <span aria-hidden="true"> · </span>
+          <span>{statusText}</span>
+        </span>
+        {hasDetails ? <ChevronIcon open={expanded} /> : null}
+      </span>
+      <span className="dgv-divider-line" aria-hidden="true" />
+    </>
+  )
+
+  return (
+    <div
+      className="dgv-divider-item"
+      data-goal-verifier-divider={record.id}
+      data-goal-verifier-outcome={record.outcome}
+      data-goal-verifier-iteration={record.iteration}
+    >
+      {hasDetails ? (
+        <button
+          type="button"
+          className="dgv-divider-row dgv-divider-btn"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(prev => !prev)}
+        >
+          {inner}
+        </button>
+      ) : (
+        <div
+          className="dgv-divider-row"
+          role="separator"
+          aria-label={`${iterationText} · ${statusText}`}
+        >
+          {inner}
+        </div>
+      )}
+
+      {expanded && hasDetails ? (
+        <div className="dgv-divider-panel" data-goal-verifier-divider-panel>
+          {routeText || durationText ? (
+            <div className="dgv-divider-panel-meta">
+              {routeText ? (
+                <span className="dgv-divider-panel-kv">
+                  <span>{labels.verifyModelLabel}:</span>
+                  <span>{routeText}</span>
+                </span>
+              ) : null}
+              {durationText ? (
+                <span className="dgv-divider-panel-kv">
+                  <span>{labels.verifyDurationLabel}:</span>
+                  <span>{durationText}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {running ? (
+            <p className="dgv-divider-panel-note">{labels.verifyRunningDetail}</p>
+          ) : null}
+
+          {record.reason ? (
+            <div className="dgv-divider-panel-section">
+              <span className="dgv-divider-panel-heading">{labels.verifyReasonLabel}</span>
+              <p className="dgv-divider-panel-text">{record.reason}</p>
+            </div>
+          ) : null}
+
+          {record.outcome === 'incomplete' && record.nextAction ? (
+            <div className="dgv-divider-panel-section">
+              <span className="dgv-divider-panel-heading">{labels.verifyNextActionLabel}</span>
+              <p className="dgv-divider-panel-text">{record.nextAction}</p>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** Pure presentational wrapper rendering all verification dividers anchored to one Turn. */
+export function GoalVerificationTurnList({
+  turn,
+  records,
+  labels,
+  defaultExpanded = false,
+}: {
+  readonly turn: number
+  readonly records: readonly GoalVerificationRecord[]
+  readonly labels: Labels
+  readonly defaultExpanded?: boolean
+}) {
+  if (records.length === 0) return null
+  return (
+    <div className="dgv-turn-dividers" data-goal-verifier-turn={turn}>
+      {records.map(record => (
+        <GoalVerificationDividerItem
+          key={record.id}
+          record={record}
+          labels={labels}
+          defaultExpanded={defaultExpanded}
+        />
+      ))}
+    </div>
+  )
+}
+
+/** Session-scoped conversation.chat.turnTail entry rendering post-turn verification dividers. */
+export function GoalVerifierTurnDivider({ sessionId, turn }: TurnTailSlotProps) {
+  const turnNumber = typeof turn?.turn === 'number' && Number.isSafeInteger(turn.turn) && turn.turn > 0
+    ? turn.turn
+    : undefined
+  const records = useTurnVerifications(sessionId, turnNumber)
+  const labels = useActiveLabels()
+  const hasRecords = records.length > 0
+
+  useEffect(() => {
+    if (!hasRecords) return
+    return acquireStyles()
+  }, [hasRecords])
+
+  if (!hasRecords || turnNumber === undefined) return null
+  return <GoalVerificationTurnList turn={turnNumber} records={records} labels={labels} />
+}
+
+/** Session-scoped dock controller: subscribes to Host SSE and portals badge into GoalBar. */
+export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotProps) {
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
+  const labels = useActiveLabels()
+  const snapshot = useSessionStatus(sessionId)
+  const [portalTarget, setPortalTarget] = useState<HTMLSpanElement | null>(null)
+
+  const projection = useProjection ? useProjection('goal') : undefined
+  const projectedActive = projection?.goal?.phase === 'active'
 
   const shouldShow = snapshot !== null
     && snapshot.goalActive
@@ -944,6 +1359,12 @@ export function apply(ctx: ClientContext): void {
     id: 'goal-verifier-status',
     order: 11,
   }, GoalVerifierDockObserver))
+
+  ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail',
+    id: 'goal-verifier-turn-divider',
+    order: 99,
+  }, GoalVerifierTurnDivider))
 
   const remoteBus = ctx.get?.('remote') as RemoteBusLike | undefined
   const GoalVerifierModelCard = createGoalVerifierModelCard(remoteBus)
