@@ -26,13 +26,13 @@ Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`creat
 
 ## Install or update
 
-Install from this checkout into the target profile:
+Install from GitHub into the target profile:
 
 ```sh
-dsh plugin --profile web add link:/Users/ibobby/Projects/dsh-plugin/dsh-goal-verifier
+dsh plugin --profile web add git+https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier.git
 ```
 
-For Desktop, quit Desktop first, install with its bundled CLI using `--profile desktop`, then relaunch Desktop and refresh the window. The plugin ships prebuilt JS in `lib/` and requires no build step during installation.
+Append `#<commit-sha>` to pin an exact revision. For Desktop, quit Desktop first, install with its bundled CLI using `--profile desktop`, then relaunch Desktop and refresh the window. The plugin ships prebuilt JS in `lib/` and requires no build step during installation. For a local checkout, replace the spec with `link:/absolute/path/to/dsh-goal-verifier`.
 
 ## Configuration (optional)
 
