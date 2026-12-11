@@ -55,3 +55,50 @@ export interface VerifierVerdict {
   readonly reason: string
   readonly nextAction: string
 }
+
+/** Whether goal verification follows the session model or uses a dedicated model. */
+export type VerifierModelMode = 'follow-session' | 'custom'
+
+/** Effective verifier model configuration shared between Host and Settings UI. */
+export interface VerifierModelSelection {
+  readonly mode: VerifierModelMode
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort: string
+  readonly source: 'stored' | 'plugin-config' | 'default'
+}
+
+/** One advertised model option for the verifier model selector. */
+export interface VerifierCatalogModel {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+}
+
+/** One configured provider and its advertised models for the verifier model selector. */
+export interface VerifierCatalogProvider {
+  readonly id: string
+  readonly name: string
+  readonly models: readonly VerifierCatalogModel[]
+  readonly error?: string
+}
+
+/** One selectable reasoning effort level for a dedicated verifier model. */
+export interface VerifierReasoningEffortOption {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+}
+
+/** Reasoning effort capabilities reported for one exact provider/model route. */
+export interface VerifierModelEfforts {
+  readonly efforts: readonly VerifierReasoningEffortOption[]
+  readonly defaultEffort?: string
+}
+
+/** Payload returned by GET /api/goal-verifier/model-config. */
+export interface VerifierModelConfigResponse {
+  readonly config: VerifierModelSelection
+  readonly providers: readonly VerifierCatalogProvider[]
+  readonly selectedEfforts: VerifierModelEfforts | null
+}

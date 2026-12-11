@@ -11,6 +11,7 @@ await build({
     'src/verifier.ts',
     'src/wait-sources.ts',
     'src/tool-mask.ts',
+    'src/model-config-store.ts',
     'src/protocol.ts',
   ],
   outDir: 'lib',

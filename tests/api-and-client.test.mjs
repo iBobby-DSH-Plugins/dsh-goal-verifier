@@ -127,7 +127,7 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(typeof client.apply, 'function')
     assert.deepEqual([...client.inject], ['slots'])
 
-    // Registers into conversation.input.dock
+    // Registers into conversation.input.dock and settings.models.footer
     const registered = []
     client.apply({
       slots: {
@@ -135,9 +135,82 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
         register(spec, comp) { return { spec, comp } },
       },
     })
-    assert.equal(registered.length, 1)
+    assert.equal(registered.length, 2)
     assert.equal(registered[0].key, 'conversation.input.dock')
     assert.equal(registered[0].reg.spec.id, 'goal-verifier-status')
+    assert.equal(registered[1].key, 'settings.models.footer')
+    assert.equal(registered[1].reg.spec.id, 'goal-verifier-model')
+
+    // Model key encoding & GoalVerifierModelCardView SSR rendering (follow, custom + efforts, unavailable)
+    const encoded = client.encodeModelKey('zai', 'glm-5')
+    assert.deepEqual({ ...client.decodeModelKey(encoded) }, { provider: 'zai', model: 'glm-5' })
+    assert.equal(client.decodeModelKey(''), null)
+
+    const sampleProviders = [
+      { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] },
+      { id: 'zai', name: 'zai', models: [{ id: 'glm-5', name: 'GLM-5' }] },
+      { id: 'lmstudio', name: 'LM Studio', models: [], error: 'connection refused' },
+    ]
+    assert.equal(client.isModelInCatalog(sampleProviders, 'zai', 'glm-5'), true)
+    assert.equal(client.isModelInCatalog(sampleProviders, 'missing', 'x'), false)
+
+    const followHtml = renderToStaticMarkup(React.createElement(client.GoalVerifierModelCardView, {
+      labels: client.LABELS_ZH,
+      loading: false,
+      saving: false,
+      savedNotice: false,
+      error: '',
+      selection: { mode: 'follow-session', provider: '', model: '', reasoningEffort: '', source: 'default' },
+      providers: sampleProviders,
+      efforts: null,
+      loadingEfforts: false,
+      onSelectModelKey: () => {},
+      onSelectEffort: () => {},
+      onResetFollow: () => {},
+      onRefresh: () => {},
+    }))
+    assert.match(followHtml, /目标检验模型/)
+    assert.match(followHtml, /跟随当前会话模型（默认）/)
+    assert.match(followHtml, /DeepSeek Chat/)
+    assert.match(followHtml, /LM Studio/)
+
+    const customHtml = renderToStaticMarkup(React.createElement(client.GoalVerifierModelCardView, {
+      labels: client.LABELS_ZH,
+      loading: false,
+      saving: false,
+      savedNotice: true,
+      error: '',
+      selection: { mode: 'custom', provider: 'zai', model: 'glm-5', reasoningEffort: 'low', source: 'stored' },
+      providers: sampleProviders,
+      efforts: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' },
+      loadingEfforts: false,
+      onSelectModelKey: () => {},
+      onSelectEffort: () => {},
+      onResetFollow: () => {},
+      onRefresh: () => {},
+    }))
+    assert.match(customHtml, /专用模型/)
+    assert.match(customHtml, /推理强度/)
+    assert.match(customHtml, /跟随模型默认（High）/)
+    assert.match(customHtml, /已保存/)
+
+    const unavailableHtml = renderToStaticMarkup(React.createElement(client.GoalVerifierModelCardView, {
+      labels: client.LABELS_ZH,
+      loading: false,
+      saving: false,
+      savedNotice: false,
+      error: '',
+      selection: { mode: 'custom', provider: 'removed-provider', model: 'old-m', reasoningEffort: '', source: 'stored' },
+      providers: sampleProviders,
+      efforts: null,
+      loadingEfforts: false,
+      onSelectModelKey: () => {},
+      onSelectEffort: () => {},
+      onResetFollow: () => {},
+      onRefresh: () => {},
+    }))
+    assert.match(unavailableHtml, /模型不可用/)
+    assert.ok(unavailableHtml.includes('removed-provider / old-m'))
 
     // Render WaitStatusBadge in Chinese waiting state
     const zhLabels = {

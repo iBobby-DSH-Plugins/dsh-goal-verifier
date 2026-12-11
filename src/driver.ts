@@ -124,8 +124,9 @@ export interface GoalVerifierDriverHandle {
 
 export function installGoalVerifierDriver(
   ctx: HostContext,
-  config: VerifierConfig,
+  config: VerifierConfig | (() => VerifierConfig),
 ): GoalVerifierDriverHandle {
+  const resolveVerifierConfig = typeof config === 'function' ? config : () => config
   const states = new Map<Agent, DriverState>()
   const waitSources = createWaitSourcesTracker(ctx)
   const statusSubscribers = new Map<string, Set<(snapshot: GoalVerifierStatusSnapshot) => void>>()
@@ -389,7 +390,7 @@ export function installGoalVerifierDriver(
     setDriverStatus(state, 'verifying', [])
     let outcome
     try {
-      outcome = await runGoalVerifier(ctx, agent, goalAfterWaitCheck, config, abortController.signal)
+      outcome = await runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolveVerifierConfig(), abortController.signal)
     } finally {
       if (state.verifyAbort === abortController) state.verifyAbort = undefined
     }

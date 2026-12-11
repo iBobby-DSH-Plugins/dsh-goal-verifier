@@ -136,8 +136,36 @@ export interface SessionsServiceLike {
   flush(session: Session): Promise<void>
 }
 
+export interface LlmProviderInfoLike {
+  readonly id: string
+  readonly name: string
+}
+
+export interface LlmModelInfoLike {
+  readonly provider: string
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+}
+
+export interface LlmResolvedModelInfoLike {
+  readonly provider: string
+  readonly id: string
+  readonly reasoning?: {
+    readonly efforts: readonly {
+      readonly id: string
+      readonly name: string
+      readonly description?: string
+    }[]
+    readonly defaultEffort?: string
+  }
+}
+
 export interface LlmServiceLike {
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+  listProviders?(): readonly LlmProviderInfoLike[]
+  listModels?(provider: string): Promise<readonly LlmModelInfoLike[]>
+  resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfoLike>
 }
 
 /** Optional Host services looked up dynamically via ctx.get(). */

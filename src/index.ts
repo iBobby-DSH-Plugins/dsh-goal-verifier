@@ -4,8 +4,8 @@
  * Replaces the built-in goal-round-driver with a three-state post-turn verifier
  * (complete / blocked / continue), removes update_goal while keeping create_goal
  * and get_goal, defers verification while subagents, background jobs, or active
- * session schedules can wake the agent, and serves a loopback status + SSE API
- * for the Goal bar waiting indicator.
+ * session schedules can wake the agent, and serves loopback status/SSE and
+ * verifier-model configuration APIs for the Goal bar and Settings -> Models UI.
  * @module dsh-goal-verifier
  */
 
@@ -14,6 +14,20 @@ import z from '@deepseek-ai/schemastery'
 import type { HostContext } from './host-contract.js'
 import { installGoalToolMask } from './tool-mask.js'
 import { installGoalVerifierDriver } from './driver.js'
+import {
+  modelConfigStorePath,
+  parseStoredVerifierModel,
+  readStoredVerifierModelSync,
+  resolveEffectiveSelection,
+  writeStoredVerifierModel,
+} from './model-config-store.js'
+import type { PluginVerifierDefaults, StoredVerifierModelConfig } from './model-config-store.js'
+import type {
+  VerifierCatalogProvider,
+  VerifierModelConfigResponse,
+  VerifierModelEfforts,
+  VerifierModelSelection,
+} from './protocol.js'
 import { DEFAULT_VERIFIER_CONFIG } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
@@ -21,8 +35,31 @@ export { GET_GOAL_DESCRIPTION, installGoalToolMask } from './tool-mask.js'
 export { createWaitSourcesTracker, compactLabel } from './wait-sources.js'
 export { DEFAULT_VERIFIER_CONFIG, escapeGoalPromptText, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, runGoalVerifier } from './verifier.js'
 export { installGoalVerifierDriver } from './driver.js'
+export {
+  dshHome,
+  modelConfigStorePath,
+  parseStoredVerifierModel,
+  readStoredVerifierModelSync,
+  resolveEffectiveSelection,
+  writeStoredVerifierModel,
+} from './model-config-store.js'
+export type { PluginVerifierDefaults, StoredVerifierModelConfig } from './model-config-store.js'
 export type { GoalVerifierDriverHandle } from './driver.js'
-export type { GoalVerifierPhase, GoalVerifierStatusSnapshot, VerifierDecision, VerifierVerdict, WakeupItem, WakeupSourceKind } from './protocol.js'
+export type {
+  GoalVerifierPhase,
+  GoalVerifierStatusSnapshot,
+  VerifierCatalogModel,
+  VerifierCatalogProvider,
+  VerifierDecision,
+  VerifierModelConfigResponse,
+  VerifierModelEfforts,
+  VerifierModelMode,
+  VerifierModelSelection,
+  VerifierReasoningEffortOption,
+  VerifierVerdict,
+  WakeupItem,
+  WakeupSourceKind,
+} from './protocol.js'
 
 export const name = 'goal-verifier'
 export const inject = ['agents', 'goals', 'sessions', 'llm']
@@ -32,23 +69,48 @@ export interface Config {
   verifierProvider?: string
   /** Optional model override for verifier calls; empty reuses the session model. */
   verifierModel?: string
-  /** Output token cap for verifier JSON responses (default 1024). */
+  /** Optional reasoning effort for the dedicated verifier model; empty uses model default. */
+  verifierReasoningEffort?: string
+  /** Output token cap for verifier JSON responses (default 4096). */
   maxTokens?: number
 }
 
 export const Config: z<Config> = z.object({
   verifierProvider: z.string().default(''),
   verifierModel: z.string().default(''),
-  maxTokens: z.number().step(1).min(64).default(1024),
+  verifierReasoningEffort: z.string().default(''),
+  maxTokens: z.number().step(1).min(64).default(4096),
 })
 
-function resolveConfig(config: Config | undefined): VerifierConfig {
+const MAX_JSON_BODY_BYTES = 64 * 1024
+
+function resolvePluginDefaults(config: Config | undefined): PluginVerifierDefaults {
   const verifierProvider = typeof config?.verifierProvider === 'string' ? config.verifierProvider.trim() : ''
   const verifierModel = typeof config?.verifierModel === 'string' ? config.verifierModel.trim() : ''
+  const verifierReasoningEffort = typeof config?.verifierReasoningEffort === 'string'
+    ? config.verifierReasoningEffort.trim()
+    : ''
   const maxTokens = typeof config?.maxTokens === 'number' && Number.isSafeInteger(config.maxTokens) && config.maxTokens >= 64
     ? config.maxTokens
     : DEFAULT_VERIFIER_CONFIG.maxTokens
-  return { verifierProvider, verifierModel, maxTokens }
+  return { verifierProvider, verifierModel, verifierReasoningEffort, maxTokens }
+}
+
+function selectionToVerifierConfig(selection: VerifierModelSelection, maxTokens: number): VerifierConfig {
+  if (selection.mode === 'custom' && selection.provider.length > 0 && selection.model.length > 0) {
+    return {
+      verifierProvider: selection.provider,
+      verifierModel: selection.model,
+      verifierReasoningEffort: selection.reasoningEffort,
+      maxTokens,
+    }
+  }
+  return {
+    verifierProvider: '',
+    verifierModel: '',
+    verifierReasoningEffort: '',
+    maxTokens,
+  }
 }
 
 function isLocalBrowserRequest(req: IncomingMessage): boolean {
@@ -70,20 +132,130 @@ function jsonResponse(res: ServerResponse, status: number, body: unknown): void 
   res.end(JSON.stringify(body))
 }
 
-function sessionFromUrl(req: IncomingMessage): string {
-  try { return new URL(req.url ?? '/', 'http://goal-verifier.local').searchParams.get('session') ?? '' } catch { return '' }
+function queryParam(req: IncomingMessage, key: string): string {
+  try { return new URL(req.url ?? '/', 'http://goal-verifier.local').searchParams.get(key)?.trim() ?? '' } catch { return '' }
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<{ ok: true; value: unknown } | { ok: false; status: number; error: string }> {
+  return await new Promise((resolve) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    let settled = false
+    const finish = (result: { ok: true; value: unknown } | { ok: false; status: number; error: string }) => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      total += buf.length
+      if (total > MAX_JSON_BODY_BYTES) {
+        finish({ ok: false, status: 413, error: 'request body too large' })
+        return
+      }
+      chunks.push(buf)
+    })
+    req.on('end', () => {
+      if (settled) return
+      const text = Buffer.concat(chunks).toString('utf8').trim()
+      if (text.length === 0) {
+        finish({ ok: false, status: 400, error: 'empty request body' })
+        return
+      }
+      try {
+        finish({ ok: true, value: JSON.parse(text) })
+      } catch {
+        finish({ ok: false, status: 400, error: 'invalid json body' })
+      }
+    })
+    req.on('error', () => {
+      finish({ ok: false, status: 400, error: 'failed to read request body' })
+    })
+  })
+}
+
+async function listCatalogProviders(ctx: HostContext): Promise<VerifierCatalogProvider[]> {
+  if (typeof ctx.llm.listProviders !== 'function') return []
+  let registered: readonly { readonly id: string; readonly name: string }[] = []
+  try {
+    registered = ctx.llm.listProviders() ?? []
+  } catch (error: unknown) {
+    ctx.logger.warn(`goal-verifier: listProviders failed: ${error instanceof Error ? error.message : String(error)}`)
+    return []
+  }
+  const results = await Promise.all(registered.map(async (provider): Promise<VerifierCatalogProvider> => {
+    if (typeof ctx.llm.listModels !== 'function') {
+      return { id: provider.id, name: provider.name || provider.id, models: [] }
+    }
+    try {
+      const models = await ctx.llm.listModels(provider.id)
+      return {
+        id: provider.id,
+        name: provider.name || provider.id,
+        models: models.map(m => ({
+          id: m.id,
+          name: m.name || m.id,
+          ...m.description ? { description: m.description } : {},
+        })),
+      }
+    } catch (error: unknown) {
+      return {
+        id: provider.id,
+        name: provider.name || provider.id,
+        models: [],
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }))
+  return results
+}
+
+async function resolveRouteEfforts(
+  ctx: HostContext,
+  provider: string,
+  model: string,
+): Promise<VerifierModelEfforts | null> {
+  if (provider.length === 0 || model.length === 0 || typeof ctx.llm.resolveModelInfo !== 'function') {
+    return null
+  }
+  try {
+    const info = await ctx.llm.resolveModelInfo(provider, model)
+    const reasoning = info.reasoning
+    if (reasoning === undefined || reasoning.efforts.length === 0) {
+      return { efforts: [] }
+    }
+    return {
+      efforts: reasoning.efforts.map(e => ({
+        id: String(e.id),
+        name: e.name || String(e.id),
+        ...e.description ? { description: e.description } : {},
+      })),
+      ...reasoning.defaultEffort ? { defaultEffort: String(reasoning.defaultEffort) } : {},
+    }
+  } catch {
+    return null
+  }
 }
 
 export function apply(ctx: HostContext, config?: Config): void {
-  const resolved = resolveConfig(config)
+  const pluginDefaults = resolvePluginDefaults(config)
+  let storedSelection: StoredVerifierModelConfig | undefined = readStoredVerifierModelSync(
+    undefined,
+    message => ctx.logger.warn(message),
+  )
+  let writeChain: Promise<unknown> = Promise.resolve()
 
-  // 1. Hide update_goal and replace tool:goal guidance while preserving create_goal & get_goal.
+  const currentSelection = (): VerifierModelSelection => resolveEffectiveSelection(storedSelection, pluginDefaults)
+  const currentVerifierConfig = (): VerifierConfig => selectionToVerifierConfig(currentSelection(), pluginDefaults.maxTokens)
+
+  // 1. Hide update_goal, clean get_goal description, and suppress tool:goal prompt text.
   ctx.effect(() => installGoalToolMask(ctx), 'goal-verifier: tool mask')
 
-  // 2. Install verifier-backed goal round driver with wakeup-source deferral.
-  const driver = installGoalVerifierDriver(ctx, resolved)
+  // 2. Install verifier-backed goal round driver with wakeup-source deferral & hot model config.
+  const driver = installGoalVerifierDriver(ctx, currentVerifierConfig)
 
-  // 3. Serve loopback-only status & SSE endpoints when webServer is composed.
+  // 3. Serve loopback-only status, SSE, and verifier model config endpoints when webServer is composed.
   ctx.effect(() => {
     const webServer = ctx.get('webServer')
     if (webServer === undefined) return () => {}
@@ -95,7 +267,7 @@ export function apply(ctx: HostContext, config?: Config): void {
       path: '/api/goal-verifier/status',
       handler: async (req, res) => {
         if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const sessionId = sessionFromUrl(req)
+        const sessionId = queryParam(req, 'session')
         if (sessionId.length === 0) { jsonResponse(res, 400, { error: 'missing session' }); return }
         const snapshot = await driver.getStatus(sessionId)
         jsonResponse(res, 200, snapshot)
@@ -107,7 +279,7 @@ export function apply(ctx: HostContext, config?: Config): void {
       path: '/api/goal-verifier/events',
       handler: async (req, res) => {
         if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const sessionId = sessionFromUrl(req)
+        const sessionId = queryParam(req, 'session')
         if (sessionId.length === 0) { jsonResponse(res, 400, { error: 'missing session' }); return }
 
         res.writeHead(200, {
@@ -153,9 +325,106 @@ export function apply(ctx: HostContext, config?: Config): void {
       },
     })
 
+    const offModelConfigGet = webServer.register({
+      method: 'GET',
+      path: '/api/goal-verifier/model-config',
+      handler: async (req, res) => {
+        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
+        const selection = currentSelection()
+        const [providers, selectedEfforts] = await Promise.all([
+          listCatalogProviders(ctx),
+          selection.mode === 'custom'
+            ? resolveRouteEfforts(ctx, selection.provider, selection.model)
+            : Promise.resolve(null),
+        ])
+        const payload: VerifierModelConfigResponse = {
+          config: selection,
+          providers,
+          selectedEfforts,
+        }
+        jsonResponse(res, 200, payload)
+      },
+    })
+
+    const offModelEffortsGet = webServer.register({
+      method: 'GET',
+      path: '/api/goal-verifier/model-efforts',
+      handler: async (req, res) => {
+        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
+        const provider = queryParam(req, 'provider')
+        const model = queryParam(req, 'model')
+        if (provider.length === 0 || model.length === 0) {
+          jsonResponse(res, 400, { error: 'missing provider or model' })
+          return
+        }
+        const resolved = await resolveRouteEfforts(ctx, provider, model)
+        jsonResponse(res, 200, resolved ?? { efforts: [] })
+      },
+    })
+
+    const offModelConfigPost = webServer.register({
+      method: 'POST',
+      path: '/api/goal-verifier/model-config',
+      handler: async (req, res) => {
+        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
+        const body = await readJsonBody(req)
+        if (!body.ok) { jsonResponse(res, body.status, { error: body.error }); return }
+        const candidate = body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value)
+          ? body.value as Record<string, unknown>
+          : null
+        const mode = candidate?.mode
+        if (mode !== 'follow-session' && mode !== 'custom') {
+          jsonResponse(res, 400, { error: 'mode must be "follow-session" or "custom"' })
+          return
+        }
+        const provider = typeof candidate?.provider === 'string' ? candidate.provider.trim() : ''
+        const model = typeof candidate?.model === 'string' ? candidate.model.trim() : ''
+        const reasoningEffort = typeof candidate?.reasoningEffort === 'string' ? candidate.reasoningEffort.trim() : ''
+        if (mode === 'custom' && (provider.length === 0 || model.length === 0)) {
+          jsonResponse(res, 400, { error: 'custom mode requires both provider and model' })
+          return
+        }
+        const validated = parseStoredVerifierModel({
+          version: 1,
+          mode,
+          provider,
+          model,
+          reasoningEffort,
+        })
+        if (validated === undefined) {
+          jsonResponse(res, 400, { error: 'invalid verifier model configuration' })
+          return
+        }
+
+        try {
+          const persist = writeChain.then(async () => {
+            const saved = await writeStoredVerifierModel(validated)
+            storedSelection = saved
+            return saved
+          })
+          writeChain = persist.catch(() => {})
+          await persist
+        } catch (error: unknown) {
+          const detail = error instanceof Error ? error.message : String(error)
+          ctx.logger.warn(`goal-verifier: failed to persist model config to ${modelConfigStorePath()}: ${detail}`)
+          jsonResponse(res, 500, { error: 'failed to save verifier model configuration' })
+          return
+        }
+
+        const selection = currentSelection()
+        const selectedEfforts = selection.mode === 'custom'
+          ? await resolveRouteEfforts(ctx, selection.provider, selection.model)
+          : null
+        jsonResponse(res, 200, { config: selection, selectedEfforts })
+      },
+    })
+
     return () => {
       offStatus()
       offEvents()
+      offModelConfigGet()
+      offModelEffortsGet()
+      offModelConfigPost()
       for (const close of [...openStreams]) close()
       openStreams.clear()
     }

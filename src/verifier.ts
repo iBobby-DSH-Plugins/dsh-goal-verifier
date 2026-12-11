@@ -9,7 +9,7 @@
  */
 
 import { BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, FinishReason, GenerateOptions, RequestMessage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, FinishReason, GenerateOptions, ReasoningEffortId, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Agent, GoalView, HostContext } from './host-contract.js'
 import type { VerifierDecision, VerifierVerdict } from './protocol.js'
 
@@ -24,6 +24,8 @@ export interface VerifierConfig {
   readonly verifierProvider: string
   /** Optional model override; empty string reuses the session's active model. */
   readonly verifierModel: string
+  /** Optional reasoning effort for the dedicated verifier model; empty uses model default. */
+  readonly verifierReasoningEffort?: string
   /** Output token cap for the verification verdict JSON. */
   readonly maxTokens: number
 }
@@ -31,7 +33,8 @@ export interface VerifierConfig {
 export const DEFAULT_VERIFIER_CONFIG: VerifierConfig = {
   verifierProvider: '',
   verifierModel: '',
-  maxTokens: 1024,
+  verifierReasoningEffort: '',
+  maxTokens: 4096,
 }
 
 /** Result of one verification call. */
@@ -228,21 +231,37 @@ function freezeDeep<T>(value: T): T {
   return value
 }
 
-/** Resolve provider/model using optional config, else latest routed header, else agent options. */
+/** Resolve provider/model/effort using dedicated verifier config, else latest routed header, else agent options. */
 function resolveVerifierRoute(
   agent: Agent,
   config: VerifierConfig,
-): { readonly provider: string; readonly model: string } | undefined {
-  if (config.verifierProvider.length > 0 && config.verifierModel.length > 0) {
-    return { provider: config.verifierProvider, model: config.verifierModel }
+): { readonly provider: string; readonly model: string; readonly reasoningEffort?: ReasoningEffortId } | undefined {
+  const providerOverride = config.verifierProvider.trim()
+  const modelOverride = config.verifierModel.trim()
+  if (providerOverride.length > 0 && modelOverride.length > 0) {
+    const effort = config.verifierReasoningEffort?.trim() ?? ''
+    return {
+      provider: providerOverride,
+      model: modelOverride,
+      ...effort.length > 0 ? { reasoningEffort: effort as ReasoningEffortId } : {},
+    }
   }
   const latest = agent.session.requestHeader()?.config
   if (latest !== undefined && latest.provider.length > 0 && latest.model.length > 0) {
-    return { provider: latest.provider, model: latest.model }
+    return {
+      provider: latest.provider,
+      model: latest.model,
+      ...latest.reasoningEffort === undefined ? {} : { reasoningEffort: latest.reasoningEffort },
+    }
   }
   if (agent.options.provider !== undefined && agent.options.provider.length > 0
     && agent.options.model !== undefined && agent.options.model.length > 0) {
-    return { provider: agent.options.provider, model: agent.options.model }
+    const optEffort = (agent.options as { reasoningEffort?: ReasoningEffortId }).reasoningEffort
+    return {
+      provider: agent.options.provider,
+      model: agent.options.model,
+      ...optEffort === undefined ? {} : { reasoningEffort: optEffort },
+    }
   }
   return undefined
 }
@@ -291,6 +310,7 @@ export async function runGoalVerifier(
   const options: GenerateOptions = {
     provider: target.provider,
     model: target.model,
+    ...target.reasoningEffort === undefined ? {} : { reasoningEffort: target.reasoningEffort },
     messages,
     toolHistory: agent.session.toolHistory(),
     ...header?.tools === undefined ? {} : { tools: [...header.tools] },

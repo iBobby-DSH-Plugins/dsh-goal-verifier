@@ -23,6 +23,9 @@ Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`creat
 - **Goal bar waiting badge + hover details**:
   - Inserts a `正在等待自动唤醒` (`Waiting for auto-wakeup`) pill directly to the left of the Goal bar's three right-aligned action buttons whenever auto-wakeup sources are holding the goal.
   - Hovering (or focusing) the badge opens a body-portaled popover listing every active subagent, background command/job, and scheduled task being waited on. While the verifier itself is running, displays `正在核验目标` (`Verifying goal`).
+- **Dedicated goal verification model picker in Settings → Models**:
+  - Appends a **目标检验模型** (`Goal verification model`) card to `settings.models.footer` at the bottom of the Models settings page.
+  - Defaults to following the active session model (reusing prefix cache), or lets you pick any configured provider/model (and optional reasoning effort when advertised by that model). Persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes effect immediately without restarting.
 
 ## Install or update
 
@@ -36,11 +39,12 @@ Append `#<commit-sha>` to pin an exact revision. For Desktop, quit Desktop first
 
 ## Configuration (optional)
 
-By default the verifier reuses the session's current provider and model for warm KV prefix-cache reuse. Optional config fields on the `goal-verifier` row in `cordis.patch.yml`:
+By default the verifier follows the session's current provider and model for warm KV prefix-cache reuse. You can choose a dedicated verification model (and optional reasoning effort) directly at the bottom of **Settings → Models** (`目标检验模型`), which persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes precedence over static plugin config. Optional fallback config fields on the `goal-verifier` row in `cordis.patch.yml`:
 
 - `verifierProvider` (`string`, default `""`): optional provider override (must be paired with `verifierModel`).
 - `verifierModel` (`string`, default `""`): optional model override.
-- `maxTokens` (`integer >= 64`, default `1024`): output token cap for verifier JSON responses.
+- `verifierReasoningEffort` (`string`, default `""`): optional reasoning effort for the dedicated verifier model.
+- `maxTokens` (`integer >= 64`, default `4096`): output token cap for verifier JSON responses.
 
 ## Development
 
