@@ -367,31 +367,16 @@ function DevelopmentGoalPicker({ sessionId, developmentGoals, seat }: PickerProp
 		+ " | " + L.globalTier + ": " + (state.globalValueName ?? L.none)
 		+ "  ·  " + L.starHint;
 
-	/* Hero geometry mirrors AgentPresetSeat.module.css .seat; the header
-	 * seat mirrors AgentPresetLabel.module.css .label (the mode chip it
-	 * sits beside): 22px tall, 12px text, fill-tsp-secondary at rest.
-	 * Hover and open fill need a state because inline styles cannot
-	 * express :hover / [aria-expanded]. */
-	const triggerStyle: React.CSSProperties = headerSeat ? {
-		display: "inline-flex", alignItems: "center", gap: "4px",
-		height: "22px", padding: "0 4px 0 2px", border: "none",
-		borderRadius: "var(--dsw-radius-xs)",
-		background: hover || goalOpen ? "var(--dsw-alias-interactive-bg-hover)" : "var(--dsw-alias-fill-tsp-secondary)",
-		color: busy
-			? "var(--dsw-alias-label-quaternary)"
-			: hover || goalOpen ? "var(--dsw-alias-label-primary)" : "var(--dsw-alias-label-tertiary)",
-		fontSize: "12px", lineHeight: "22px", fontWeight: 500,
-		whiteSpace: "nowrap", cursor: busy ? "default" : "pointer",
-		maxWidth: "180px",
-	} : {
+	// Both seats share the interactive mode picker’s hit target and icon spacing.
+	const triggerStyle: React.CSSProperties = {
 		display: "inline-flex", alignItems: "center", gap: "4px",
 		minHeight: "28px", padding: "0 8px", border: "none",
 		borderRadius: "var(--dsw-radius-sm)",
-		background: hover || goalOpen ? "var(--dsw-alias-interactive-bg-hover)" : "transparent",
-		color: busy ? "var(--dsw-alias-label-quaternary)" : "var(--dsw-alias-label-primary)",
+		background: hover || goalOpen ? "var(--dsw-alias-interactive-bg-hover)" : headerSeat ? "var(--dsw-alias-fill-tsp-secondary)" : "transparent",
+		color: busy ? "var(--dsw-alias-label-quaternary)" : headerSeat && !(hover || goalOpen) ? "var(--dsw-alias-label-tertiary)" : "var(--dsw-alias-label-primary)",
 		fontSize: "13px", lineHeight: "20px", fontWeight: 500,
 		whiteSpace: "nowrap", cursor: busy ? "default" : "pointer",
-		maxWidth: "min(100%, 240px)", marginLeft: "6px",
+		maxWidth: headerSeat ? "180px" : "min(100%, 240px)", marginLeft: headerSeat ? undefined : "6px",
 	};
 
 	const trigger = React.createElement("button", {
@@ -410,7 +395,7 @@ function DevelopmentGoalPicker({ sessionId, developmentGoals, seat }: PickerProp
 		title,
 		style: triggerStyle,
 	},
-		React.createElement(IconGoalOutlineRegular, { key: "icon", size: headerSeat ? 14 : 16 }),
+		React.createElement(IconGoalOutlineRegular, { key: "icon", size: 16 }),
 		React.createElement("span", {
 			key: "label",
 			style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
