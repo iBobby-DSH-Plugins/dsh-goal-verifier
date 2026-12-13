@@ -1,3 +1,4 @@
+import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -9,10 +10,11 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import GoalService from '@deepseek-ai/dsh-goal'
 import LlmRuntime, { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import * as goalVerifier from '../lib/index.js'
 
@@ -80,33 +82,28 @@ async function createTimelineHarness(adapterHandler, home) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionData)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
-  await ctx.plugin(nativeExecutor)
+  await ctx.plugin(nativeRegistry)
   await ctx.plugin(GoalService)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.on('session/flush', () => {})
 
   const adapter = new ScriptedAdapter(adapterHandler)
   ctx.llm.registerAdapter(['mock'], adapter)
 
-  const routes = new Map()
-  ctx.provide('webServer', {
-    register(route) {
-      routes.set(`${route.method} ${route.path}`, route)
-      return () => routes.delete(`${route.method} ${route.path}`)
-    },
-  })
+  const routes = provideOwnerRoutes(ctx)
 
   await ctx.plugin(goalVerifier)
   return { ctx, adapter, routes }
 }
 
 async function callStatus(routes, sessionId) {
-  const route = routes.get('GET /api/goal-verifier/status')
+  const route = routes.get('/api/goal-verifier/status')
   let code = 0
   let body = ''
   await route.handler(
@@ -229,7 +226,7 @@ describe('in-conversation verification timeline lifecycle', () => {
     const agent = await ctx.agentLoop.create(sessionId, { provider: 'mock', model: 'mock-m' })
 
     // Subscribe to SSE stream BEFORE goal starts so we observe every live transition.
-    const eventsRoute = routes.get('GET /api/goal-verifier/events')
+    const eventsRoute = routes.get('/api/goal-verifier/events')
     const req = Object.assign(new EventEmitter(), {
       url: `/api/goal-verifier/events?session=${sessionId}`,
       socket: { remoteAddress: '127.0.0.1' },

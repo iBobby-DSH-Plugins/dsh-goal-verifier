@@ -231,7 +231,7 @@ function freezeDeep<T>(value: T): T {
   return value
 }
 
-/** Resolve provider/model/effort using dedicated verifier config, else latest routed header, else agent options. */
+/** Resolve provider/model/effort using dedicated verifier config, else latest routed header, else the live Agent selection. */
 export function resolveVerifierRoute(
   agent: Agent,
   config: VerifierConfig,
@@ -254,13 +254,12 @@ export function resolveVerifierRoute(
       ...latest.reasoningEffort === undefined ? {} : { reasoningEffort: latest.reasoningEffort },
     }
   }
-  if (agent.options.provider !== undefined && agent.options.provider.length > 0
-    && agent.options.model !== undefined && agent.options.model.length > 0) {
-    const optEffort = (agent.options as { reasoningEffort?: ReasoningEffortId }).reasoningEffort
+  const current = agent.model.current()
+  if (current !== undefined && current.provider.length > 0 && current.model.length > 0) {
     return {
-      provider: agent.options.provider,
-      model: agent.options.model,
-      ...optEffort === undefined ? {} : { reasoningEffort: optEffort },
+      provider: current.provider,
+      model: current.model,
+      ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
     }
   }
   return undefined

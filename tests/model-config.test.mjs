@@ -1,3 +1,4 @@
+import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -9,10 +10,11 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import GoalService from '@deepseek-ai/dsh-goal'
 import LlmRuntime, { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import * as goalVerifier from '../lib/index.js'
@@ -174,15 +176,16 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionData)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolsService)
-    await ctx.plugin(nativeExecutor)
+    await ctx.plugin(nativeRegistry)
     await ctx.plugin(GoalService)
     await ctx.plugin(toolGoal)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.on('session/flush', () => {})
 
     let step = 0
@@ -219,19 +222,13 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
 
     ctx.llm.registerAdapter(['primary', 'verifierFast', 'brokenLocal'], adapter)
 
-    const routes = new Map()
-    ctx.provide('webServer', {
-      register(route) {
-        routes.set(`${route.method} ${route.path}`, route)
-        return () => routes.delete(`${route.method} ${route.path}`)
-      },
-    })
+    const routes = provideOwnerRoutes(ctx)
 
     await ctx.plugin(goalVerifier)
 
-    const getRoute = routes.get('GET /api/goal-verifier/model-config')
-    const postRoute = routes.get('POST /api/goal-verifier/model-config')
-    const effortsRoute = routes.get('GET /api/goal-verifier/model-efforts')
+    const getRoute = routes.get('/api/goal-verifier/model-config')
+    const postRoute = routes.get('/api/goal-verifier/model-config')
+    const effortsRoute = routes.get('/api/goal-verifier/model-efforts')
     assert.ok(getRoute && postRoute && effortsRoute)
 
     // 1. Loopback enforcement & validation.

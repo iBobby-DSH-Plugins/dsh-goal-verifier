@@ -5,7 +5,7 @@
  * @module dsh-goal-verifier/host-contract
  */
 
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
@@ -95,16 +95,6 @@ export interface ScheduleServiceLike {
   }>
 }
 
-export interface WebRouteLike {
-  readonly method: string
-  readonly path: string
-  readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
-}
-
-export interface WebServerLike {
-  register(route: WebRouteLike): () => void
-}
-
 export interface PromptSectionLike {
   readonly name: string
   readonly order: number
@@ -175,13 +165,13 @@ export interface OptionalHostServices {
   schedule: ScheduleServiceLike
   planMode: PlanModeServiceLike
   agentPresets: AgentPresetServiceLike
-  webServer: WebServerLike
   tools: ToolsService
   systemPrompt: SystemPromptServiceLike
 }
 
 /** Narrowed Host context interface consumed by plugin modules. */
 export interface HostContext {
+  inject: Context['inject']
   readonly fiber: { readonly state: number }
   readonly logger: LoggerLike
   readonly agents: AgentsServiceLike

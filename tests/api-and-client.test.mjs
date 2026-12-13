@@ -1,3 +1,4 @@
+import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
@@ -13,10 +14,11 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import GoalService from '@deepseek-ai/dsh-goal'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore, { Session } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import * as goalVerifier from '../lib/index.js'
 
@@ -41,23 +43,18 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionData)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolsService)
-    await ctx.plugin(nativeExecutor)
+    await ctx.plugin(nativeRegistry)
     await ctx.plugin(GoalService)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.on('session/flush', () => {})
 
-    const routes = new Map()
-    ctx.provide('webServer', {
-      register(route) {
-        routes.set(`${route.method} ${route.path}`, route)
-        return () => routes.delete(`${route.method} ${route.path}`)
-      },
-    })
+    const routes = provideOwnerRoutes(ctx)
 
     await ctx.plugin(goalVerifier)
 
@@ -73,7 +70,7 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     ctx.goals.create(agent, { objective: 'SSE test' })
 
     // Reject non-loopback request.
-    const statusRoute = routes.get('GET /api/goal-verifier/status')
+    const statusRoute = routes.get('/api/goal-verifier/status')
     let forbiddenCode = 0
     await statusRoute.handler(
       { url: '/api/goal-verifier/status?session=session-sse-1', socket: { remoteAddress: '10.0.0.5' }, headers: { host: '127.0.0.1:61807' } },
@@ -82,7 +79,7 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(forbiddenCode, 403)
 
     // Connect SSE stream and push subagent/start + subagent/end.
-    const eventsRoute = routes.get('GET /api/goal-verifier/events')
+    const eventsRoute = routes.get('/api/goal-verifier/events')
     const req = Object.assign(new EventEmitter(), {
       url: '/api/goal-verifier/events?session=session-sse-1',
       socket: { remoteAddress: '127.0.0.1' },
@@ -362,4 +359,39 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     hasEditor = true
     assert.equal(client.findGoalBarActionInsertionPoint(anchor), null)
   })
+})
+
+it('serves authenticated HTTP and SSE when WebServer loads after the verifier, then releases routes', async () => {
+  const { default: WebServer } = await import('@deepseek-ai/dsh-host-webserver')
+  const ctx = new Context()
+  contexts.push(ctx)
+  for (const service of [SessionStore, PersistedSessionData, SessionProjectionRegistry, AgentRegistry, LlmRuntime, SystemPrompt, ToolsService, nativeRegistry, GoalService, AgentLoop]) {
+    await ctx.plugin(service, {})
+  }
+  const verifier = await ctx.plugin(goalVerifier)
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  ctx.on('webserver/authorize', () => ({ kind: 'allow', peer }))
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  ctx.webServer.register({ kind: 'prefix', path: '/api', handler: (_req, res) => { res.writeHead(404); res.end() } })
+  const call = (path, init) => fetch(ctx.webServer.getOrigin() + '/api/goal-verifier/' + path, {
+    signal: AbortSignal.timeout(4000), ...init,
+  })
+  assert.equal((await call('status?session=integration')).status, 200)
+  assert.equal((await call('status')).status, 400)
+  assert.equal((await call('status?session=integration', { method: 'POST' })).status, 405)
+  assert.equal((await call('model-config')).status, 200)
+  assert.equal((await call('model-config', { method: 'POST', body: '{}' })).status, 400)
+  assert.equal((await call('model-efforts')).status, 400)
+  peer.principal.kind = 'guest'
+  assert.equal((await call('status?session=integration')).status, 403)
+  peer.principal.kind = 'owner'
+  const response = await call('events?session=integration')
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /text\/event-stream/)
+  const reader = response.body.getReader()
+  const initial = await reader.read()
+  assert.match(new TextDecoder().decode(initial.value), /^data: /)
+  await verifier.dispose()
+  assert.equal((await reader.read()).done, true)
+  assert.equal((await call('status?session=integration')).status, 404)
 })

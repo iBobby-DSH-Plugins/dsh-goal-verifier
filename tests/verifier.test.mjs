@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, runGoalVerifier, DEFAULT_VERIFIER_CONFIG } from '../lib/verifier.js'
+import { resolveVerifierRoute, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, runGoalVerifier, DEFAULT_VERIFIER_CONFIG } from '../lib/verifier.js'
 
 const sampleGoal = {
   id: 'goal-1',
@@ -129,7 +129,7 @@ describe('verifier parsing and prompt rendering', () => {
   it('rejects verifier responses that attempt tool calls', async () => {
     const fakeAgent = {
       id: 'session-2',
-      options: { provider: 'mock', model: 'm' },
+      model: { current: () => ({ provider: 'mock', model: 'm' }) },
       session: {
         id: 'session-2',
         requestHeader: () => undefined,
@@ -151,4 +151,14 @@ describe('verifier parsing and prompt rendering', () => {
     assert.equal(res.kind, 'invalid-output')
     assert.match(res.message, /attempted to call tools/)
   })
+})
+
+it('uses restored live routing when the Session has no request header', () => {
+  const current = { provider: 'live', model: 'restored', reasoningEffort: 'high' }
+  const agent = {
+    model: { current: () => current },
+    options: { provider: 'stale', model: 'initial' },
+    session: { requestHeader: () => undefined },
+  }
+  assert.deepEqual(resolveVerifierRoute(agent, DEFAULT_VERIFIER_CONFIG), current)
 })

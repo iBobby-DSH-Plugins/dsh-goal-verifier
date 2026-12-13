@@ -3,10 +3,13 @@ import { afterEach, describe, it } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import GoalService from '@deepseek-ai/dsh-goal'
-import SessionStore, { Session } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session } from '@deepseek-ai/dsh-session-store'
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -21,12 +24,13 @@ async function setupToolsEnv() {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionData)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(GoalService)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolsService)
-  await ctx.plugin(nativeExecutor)
+  await ctx.plugin(nativeRegistry)
 
   const mintScope = async (key, parent) => {
     let scoped
@@ -40,7 +44,7 @@ async function setupToolsEnv() {
   await presetScope.ctx.plugin(toolGoal)
 
   async function makeAgent(id, header = {}, parentScope = presetKey) {
-    const session = Session.create(id, [], { type: 'session', version: 4, id, createdAt: Date.now(), isSeeded: false, ...header })
+    const session = Session.fromData(await ctx.sessionData.create({ type: 'session', version: 4, id, createdAt: Date.now(), isSeeded: false, ...header }), { mode: 'create' })
     const agent = {
       id,
       options: {},
@@ -80,7 +84,7 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
     assert.ok(ctx.tools.get('create_goal', agent))
     assert.equal(ctx.tools.get('get_goal', agent)?.description, GET_GOAL_DESCRIPTION)
 
-    const schemas = ctx.tools.schemas(agent)
+    const schemas = ctx.tools.getAll(agent)
     const schemaNames = schemas.map(s => s.name)
     assert.ok(!schemaNames.includes('update_goal'))
     assert.ok(schemaNames.includes('create_goal'))
@@ -88,7 +92,7 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
     assert.ok(!JSON.stringify(schemas).includes('update_goal'))
 
     // Shadowed get_goal keeps the exact underlying executable handler.
-    const getGoalDef = ctx.tools.executable('get_goal', agent)
+    const getGoalDef = ctx.tools.get('get_goal', agent)
     assert.ok(getGoalDef)
     assert.equal(typeof getGoalDef.execute, 'function')
 
@@ -126,7 +130,7 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
     const { ctx, makeAgent } = await setupToolsEnv()
     const agent = await makeAgent('session-mask-compat')
     const customDesc = 'Create a persistent goal only when explicitly asked.'
-    const source = ctx.tools.executable('create_goal', scopeParentOf(scopeOf(agent.ctx)))
+    const source = ctx.tools.get('create_goal', scopeParentOf(scopeOf(agent.ctx)))
     assert.ok(source)
     agent.ctx.tools.register({ ...source, description: customDesc })
 
@@ -157,7 +161,7 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
     assert.equal(ctx.tools.get('update_goal', subAgent), undefined)
     assert.equal(ctx.tools.get('get_goal', subAgent)?.description, GET_GOAL_DESCRIPTION)
     assert.ok(!(await assembledText(subAgent)).includes('update_goal'))
-    assert.ok(!JSON.stringify(ctx.tools.schemas(subAgent)).includes('update_goal'))
+    assert.ok(!JSON.stringify(ctx.tools.getAll(subAgent)).includes('update_goal'))
 
     // Late restriction on agent itself immediately withdraws get_goal shadow too.
     const liftLateDeny = subAgent.ctx.tools.restrict({ deny: ['get_goal'] })
@@ -167,4 +171,23 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
 
     disposeMask()
   })
+})
+
+
+it('suppresses update_goal in PTC bindings, generated SDK and prompt without changing the selected root', async () => {
+  const { ctx, makeAgent } = await setupToolsEnv()
+  ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' })
+  const agent = await makeAgent('ptc-goal')
+  const registry = new PtcToolRegistry(agent.ctx, { name: 'run_code' })
+  registry.mountRoot()
+  const assemble = () => ctx.systemPrompt.assemble({ scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) })
+  assert.match(renderPrompt(await assemble()), /update_goal/)
+  const dispose = installGoalToolMask(ctx)
+  const assembly = await assemble()
+  assert.deepEqual(assembly.tools.map(tool => tool.name), ['run_code'])
+  assert.doesNotMatch(renderPrompt(assembly), /update_goal/)
+  assert.match(renderPrompt(assembly), /Read the current session goal and status/)
+  assert.deepEqual(registry.bindings(agent).map(tool => tool.name).sort(), ['create_goal', 'get_goal'])
+  dispose()
+  assert.match(renderPrompt(await assemble()), /update_goal/)
 })

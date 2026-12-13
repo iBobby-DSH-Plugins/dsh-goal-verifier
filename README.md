@@ -4,9 +4,11 @@ Replaces DeepSeek Harness's built-in `goal-round-driver` with a three-state post
 
 ## Compatibility
 
-已验证：DSH 0.2.2-rc.2 / 0.2.2-rc.5（源码与自动化检查，含真实 DSH `AgentLoop`/`GoalService`/`ToolsService`/`LocalJobRegistry`/`tool-jobs` 集成测试）；尚未完成 Desktop 实测。
+Verified: DSH 0.3.0-rc.1 (source review and automated checks). Desktop testing is still pending.
 
 Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`create_goal` description override is preserved).
+
+The status stream and model settings require an authenticated owner on the local Web server.
 
 ## Features
 

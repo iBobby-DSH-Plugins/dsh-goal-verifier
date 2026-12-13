@@ -15,7 +15,8 @@
  * @module dsh-goal-verifier/tool-mask
  */
 
-import { bindScopeParent, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, HostContext, SystemPromptServiceLike, ToolDefinition, ToolsService } from './host-contract.js'
 
@@ -72,13 +73,13 @@ export function installGoalToolMask(ctx: HostContext): () => void {
       // a child probe ensures get_goal is shadowed only when still admitted by
       // every restriction along the agent's full scope chain.
       bindScopeParent(probe, scope)
+      // A native registry in a private scope sees the underlying registrations
+      // even when the Agent's selected PTC root exposes only run_code.
+      const view = createScope(agent.ctx as unknown as Context, {})
+      const registrations = new NativeToolRegistry()
+      view.ctx.tools.setRoot(registrations)
 
-      let releaseMask: (() => void) | undefined
-      const liftMask = (): void => {
-        const current = releaseMask
-        releaseMask = undefined
-        current?.()
-      }
+      const liftMask = tools.restrict({ deny: [UPDATE_GOAL] })
 
       let getGoalShadow: { source: ToolDefinition; tool: ToolDefinition; release: () => void } | undefined
       const releaseGetGoalShadow = (): void => {
@@ -108,31 +109,16 @@ export function installGoalToolMask(ctx: HostContext): () => void {
           })
         : undefined
 
-      const refreshUpdateMask = (): void => {
-        const parentScope = scopeParentOf(scope)
-        const inherited = tools.get(UPDATE_GOAL, parentScope)
-        if (inherited === undefined) {
-          liftMask()
-          return
-        }
-        if (releaseMask !== undefined) return
-        try {
-          releaseMask = tools.restrict({ deny: [UPDATE_GOAL] })
-        } catch (error: unknown) {
-          ctx.logger.warn(`goal-verifier: could not restrict update_goal for agent "${agent.id}": ${String(error)}`)
-        }
-      }
-
       const refreshGetGoalShadow = (): void => {
-        const source = tools.executable(GET_GOAL, scopeParentOf(scope))
-        const visible = tools.get(GET_GOAL, probe)
+        const source = registrations.get(GET_GOAL, scopeParentOf(scope))
+        const visible = registrations.get(GET_GOAL, probe)
         if (getGoalShadow !== undefined) {
           if (source === getGoalShadow.source && visible === getGoalShadow.tool) return
           releaseGetGoalShadow()
           return // tools/change schedules another sync pass with the shadow removed.
         }
         if (source === undefined || source.description === GET_GOAL_DESCRIPTION
-          || visible !== source || tools.get(GET_GOAL, scope) !== source) return
+          || visible !== source || registrations.get(GET_GOAL, scope) !== source) return
         const tool: ToolDefinition = { ...source, description: GET_GOAL_DESCRIPTION }
         try {
           getGoalShadow = { source, tool, release: tools.register(tool) }
@@ -142,7 +128,6 @@ export function installGoalToolMask(ctx: HostContext): () => void {
       }
 
       const refresh = (): void => {
-        refreshUpdateMask()
         refreshGetGoalShadow()
       }
 
@@ -152,6 +137,7 @@ export function installGoalToolMask(ctx: HostContext): () => void {
         releaseGetGoalShadow()
         releaseGuard()
         releaseSection?.()
+        void view.dispose()
       }
 
       tracked.set(agent, {

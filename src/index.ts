@@ -267,177 +267,166 @@ export function apply(ctx: HostContext, config?: Config): void {
   const driver = installGoalVerifierDriver(ctx, currentVerifierConfig)
 
   // 3. Serve loopback-only status, SSE, and verifier model config endpoints when webServer is composed.
-  ctx.effect(() => {
-    const webServer = ctx.get('webServer')
-    if (webServer === undefined) return () => {}
-
+  ctx.inject(['webServer'], web => {
     const openStreams = new Set<() => void>()
-
-    const offStatus = webServer.register({
-      method: 'GET',
-      path: '/api/goal-verifier/status',
-      handler: async (req, res) => {
-        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const sessionId = queryParam(req, 'session')
-        if (sessionId.length === 0) { jsonResponse(res, 400, { error: 'missing session' }); return }
-        const snapshot = await driver.getStatus(sessionId)
-        jsonResponse(res, 200, snapshot)
-      },
-    })
-
-    const offEvents = webServer.register({
-      method: 'GET',
-      path: '/api/goal-verifier/events',
-      handler: async (req, res) => {
-        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const sessionId = queryParam(req, 'session')
-        if (sessionId.length === 0) { jsonResponse(res, 400, { error: 'missing session' }); return }
-
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
-        })
-        res.flushHeaders?.()
-
-        let closed = false
-        const writeSnapshot = (snapshot: unknown): void => {
-          if (closed || res.writableEnded) return
-          try {
-            res.write(`data: ${JSON.stringify(snapshot)}\n\n`)
-          } catch {
-            cleanup()
+    type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
+    // WebServer keys registrations by kind and path, independently of method.
+    const serve = (path: string, get: Handler, post?: Handler): void => {
+      web.effect(() => web.webServer.register({
+        kind: 'exact',
+        auth: 'required',
+        path,
+        handler: async (req, res, peer) => {
+          if (peer?.principal.kind !== 'owner' || !isLocalBrowserRequest(req)) {
+            jsonResponse(res, 403, { error: 'forbidden' })
+            return
           }
-        }
-
-        const unsubscribe = driver.subscribeStatus(sessionId, writeSnapshot)
-        const heartbeat = setInterval(() => {
-          if (closed || res.writableEnded) { cleanup(); return }
-          try { res.write(': keepalive\n\n') } catch { cleanup() }
-        }, 25_000)
-        heartbeat.unref?.()
-
-        const cleanup = (): void => {
-          if (closed) return
-          closed = true
-          clearInterval(heartbeat)
-          unsubscribe()
-          openStreams.delete(cleanup)
-          if (!res.writableEnded) {
-            try { res.end() } catch { /* ignore */ }
-          }
-        }
-        openStreams.add(cleanup)
-        req.on('close', cleanup)
-        req.on('aborted', cleanup)
-
-        const initial = await driver.getStatus(sessionId)
-        writeSnapshot(initial)
-      },
-    })
-
-    const offModelConfigGet = webServer.register({
-      method: 'GET',
-      path: '/api/goal-verifier/model-config',
-      handler: async (req, res) => {
-        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const selection = currentSelection()
-        const [providers, selectedEfforts] = await Promise.all([
-          listCatalogProviders(ctx),
-          selection.mode === 'custom'
-            ? resolveRouteEfforts(ctx, selection.provider, selection.model)
-            : Promise.resolve(null),
-        ])
-        const payload: VerifierModelConfigResponse = {
-          config: selection,
-          providers,
-          selectedEfforts,
-        }
-        jsonResponse(res, 200, payload)
-      },
-    })
-
-    const offModelEffortsGet = webServer.register({
-      method: 'GET',
-      path: '/api/goal-verifier/model-efforts',
-      handler: async (req, res) => {
-        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const provider = queryParam(req, 'provider')
-        const model = queryParam(req, 'model')
-        if (provider.length === 0 || model.length === 0) {
-          jsonResponse(res, 400, { error: 'missing provider or model' })
-          return
-        }
-        const resolved = await resolveRouteEfforts(ctx, provider, model)
-        jsonResponse(res, 200, resolved ?? { efforts: [] })
-      },
-    })
-
-    const offModelConfigPost = webServer.register({
-      method: 'POST',
-      path: '/api/goal-verifier/model-config',
-      handler: async (req, res) => {
-        if (!isLocalBrowserRequest(req)) { jsonResponse(res, 403, { error: 'forbidden' }); return }
-        const body = await readJsonBody(req)
-        if (!body.ok) { jsonResponse(res, body.status, { error: body.error }); return }
-        const candidate = body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value)
-          ? body.value as Record<string, unknown>
-          : null
-        const mode = candidate?.mode
-        if (mode !== 'follow-session' && mode !== 'custom') {
-          jsonResponse(res, 400, { error: 'mode must be "follow-session" or "custom"' })
-          return
-        }
-        const provider = typeof candidate?.provider === 'string' ? candidate.provider.trim() : ''
-        const model = typeof candidate?.model === 'string' ? candidate.model.trim() : ''
-        const reasoningEffort = typeof candidate?.reasoningEffort === 'string' ? candidate.reasoningEffort.trim() : ''
-        if (mode === 'custom' && (provider.length === 0 || model.length === 0)) {
-          jsonResponse(res, 400, { error: 'custom mode requires both provider and model' })
-          return
-        }
-        const validated = parseStoredVerifierModel({
-          version: 1,
-          mode,
-          provider,
-          model,
-          reasoningEffort,
-        })
-        if (validated === undefined) {
-          jsonResponse(res, 400, { error: 'invalid verifier model configuration' })
-          return
-        }
-
-        try {
-          const persist = writeChain.then(async () => {
-            const saved = await writeStoredVerifierModel(validated)
-            storedSelection = saved
-            return saved
-          })
-          writeChain = persist.catch(() => {})
-          await persist
-        } catch (error: unknown) {
-          const detail = error instanceof Error ? error.message : String(error)
-          ctx.logger.warn(`goal-verifier: failed to persist model config to ${modelConfigStorePath()}: ${detail}`)
-          jsonResponse(res, 500, { error: 'failed to save verifier model configuration' })
-          return
-        }
-
-        const selection = currentSelection()
-        const selectedEfforts = selection.mode === 'custom'
-          ? await resolveRouteEfforts(ctx, selection.provider, selection.model)
-          : null
-        jsonResponse(res, 200, { config: selection, selectedEfforts })
-      },
-    })
-
-    return () => {
-      offStatus()
-      offEvents()
-      offModelConfigGet()
-      offModelEffortsGet()
-      offModelConfigPost()
-      for (const close of [...openStreams]) close()
-      openStreams.clear()
+          if (req.method === 'GET') return get(req, res)
+          if (req.method === 'POST' && post) return post(req, res)
+          res.writeHead(405, { allow: post ? 'GET, POST' : 'GET' })
+          res.end()
+        },
+      }), 'goal-verifier: ' + path)
     }
-  }, 'goal-verifier: web routes')
+
+    const status: Handler = async (req, res) => {
+      const sessionId = queryParam(req, 'session')
+      if (sessionId.length === 0) { jsonResponse(res, 400, { error: 'missing session' }); return }
+      const snapshot = await driver.getStatus(sessionId)
+      jsonResponse(res, 200, snapshot)
+    }
+
+    const events: Handler = async (req, res) => {
+      const sessionId = queryParam(req, 'session')
+      if (sessionId.length === 0) { jsonResponse(res, 400, { error: 'missing session' }); return }
+
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+      })
+      res.flushHeaders?.()
+
+      let closed = false
+      const writeSnapshot = (snapshot: unknown): void => {
+        if (closed || res.writableEnded) return
+        try {
+          res.write(`data: ${JSON.stringify(snapshot)}\n\n`)
+        } catch {
+          cleanup()
+        }
+      }
+
+      const unsubscribe = driver.subscribeStatus(sessionId, writeSnapshot)
+      const heartbeat = setInterval(() => {
+        if (closed || res.writableEnded) { cleanup(); return }
+        try { res.write(': keepalive\n\n') } catch { cleanup() }
+      }, 25_000)
+      heartbeat.unref?.()
+
+      const cleanup = (): void => {
+        if (closed) return
+        closed = true
+        clearInterval(heartbeat)
+        unsubscribe()
+        openStreams.delete(cleanup)
+        if (!res.writableEnded) {
+          try { res.end() } catch { /* ignore */ }
+        }
+      }
+      openStreams.add(cleanup)
+      req.on('close', cleanup)
+      req.on('aborted', cleanup)
+
+      const initial = await driver.getStatus(sessionId)
+      writeSnapshot(initial)
+    }
+
+    const modelConfigGet: Handler = async (req, res) => {
+      const selection = currentSelection()
+      const [providers, selectedEfforts] = await Promise.all([
+        listCatalogProviders(ctx),
+        selection.mode === 'custom'
+          ? resolveRouteEfforts(ctx, selection.provider, selection.model)
+          : Promise.resolve(null),
+      ])
+      const payload: VerifierModelConfigResponse = {
+        config: selection,
+        providers,
+        selectedEfforts,
+      }
+      jsonResponse(res, 200, payload)
+    }
+
+    const modelEffortsGet: Handler = async (req, res) => {
+      const provider = queryParam(req, 'provider')
+      const model = queryParam(req, 'model')
+      if (provider.length === 0 || model.length === 0) {
+        jsonResponse(res, 400, { error: 'missing provider or model' })
+        return
+      }
+      const resolved = await resolveRouteEfforts(ctx, provider, model)
+      jsonResponse(res, 200, resolved ?? { efforts: [] })
+    }
+
+    const modelConfigPost: Handler = async (req, res) => {
+      const body = await readJsonBody(req)
+      if (!body.ok) { jsonResponse(res, body.status, { error: body.error }); return }
+      const candidate = body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value)
+        ? body.value as Record<string, unknown>
+        : null
+      const mode = candidate?.mode
+      if (mode !== 'follow-session' && mode !== 'custom') {
+        jsonResponse(res, 400, { error: 'mode must be "follow-session" or "custom"' })
+        return
+      }
+      const provider = typeof candidate?.provider === 'string' ? candidate.provider.trim() : ''
+      const model = typeof candidate?.model === 'string' ? candidate.model.trim() : ''
+      const reasoningEffort = typeof candidate?.reasoningEffort === 'string' ? candidate.reasoningEffort.trim() : ''
+      if (mode === 'custom' && (provider.length === 0 || model.length === 0)) {
+        jsonResponse(res, 400, { error: 'custom mode requires both provider and model' })
+        return
+      }
+      const validated = parseStoredVerifierModel({
+        version: 1,
+        mode,
+        provider,
+        model,
+        reasoningEffort,
+      })
+      if (validated === undefined) {
+        jsonResponse(res, 400, { error: 'invalid verifier model configuration' })
+        return
+      }
+
+      try {
+        const persist = writeChain.then(async () => {
+          const saved = await writeStoredVerifierModel(validated)
+          storedSelection = saved
+          return saved
+        })
+        writeChain = persist.catch(() => {})
+        await persist
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error)
+        ctx.logger.warn(`goal-verifier: failed to persist model config to ${modelConfigStorePath()}: ${detail}`)
+        jsonResponse(res, 500, { error: 'failed to save verifier model configuration' })
+        return
+      }
+
+      const selection = currentSelection()
+      const selectedEfforts = selection.mode === 'custom'
+        ? await resolveRouteEfforts(ctx, selection.provider, selection.model)
+        : null
+      jsonResponse(res, 200, { config: selection, selectedEfforts })
+    }
+
+    serve('/api/goal-verifier/status', status)
+    serve('/api/goal-verifier/events', events)
+    serve('/api/goal-verifier/model-efforts', modelEffortsGet)
+    serve('/api/goal-verifier/model-config', modelConfigGet, modelConfigPost)
+    web.effect(() => () => {
+      for (const close of [...openStreams]) close()
+    }, 'goal-verifier: close event streams')
+  })
 }
