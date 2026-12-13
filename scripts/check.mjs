@@ -106,6 +106,7 @@ try {
       const nativeModules = new Set(['react', 'react/jsx-runtime', 'react-dom'])
       const requireInstalled = createRequire(join(installed, 'package.json'))
       const client = registration.factory(specifier => {
+        if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return { Menu() {}, IconChevronDownOutlineRegular() {}, IconGoalOutlineRegular() {} }
         assert.ok(nativeModules.has(specifier), `unsupported browser module: ${specifier}`)
         return requireInstalled(specifier)
       })

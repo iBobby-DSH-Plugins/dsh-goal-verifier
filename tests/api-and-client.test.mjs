@@ -35,7 +35,7 @@ function loadClientBundle() {
   })
   assert.equal(registration?.id, 'dsh-goal-verifier')
   const req = createRequire(import.meta.url)
-  return registration.factory(specifier => req(specifier))
+  return registration.factory(specifier => specifier === '@deepseek-ai/dsh-client-ui-primitives' ? {} : req(specifier))
 }
 
 describe('HTTP / SSE wait-status API and Client UI bundle', () => {
@@ -132,7 +132,7 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
         register(spec, comp) { return { spec, comp } },
       },
     })
-    assert.equal(registered.length, 3)
+    assert.equal(registered.length, 6)
     assert.equal(registered[0].key, 'conversation.input.dock')
     assert.equal(registered[0].reg.spec.id, 'goal-verifier-status')
     assert.equal(registered[1].key, 'conversation.chat.turnTail')
@@ -382,7 +382,16 @@ it('serves authenticated HTTP and SSE when WebServer loads after the verifier, t
   assert.equal((await call('model-config')).status, 200)
   assert.equal((await call('model-config', { method: 'POST', body: '{}' })).status, 400)
   assert.equal((await call('model-efforts')).status, 400)
+  for (const path of ['state', 'prompts']) {
+    assert.equal((await call(path)).status, 200)
+    assert.equal((await call(path, { method: 'POST' })).status, 405)
+  }
+  for (const path of ['goal', 'project', 'prompt']) assert.equal((await call(path)).status, 405)
+  assert.equal((await call('goal', { method: 'POST', body: 'null' })).status, 400)
+  assert.equal((await call('prompt', { method: 'POST', body: 'x'.repeat(256 * 1024 + 1) })).status, 413)
   peer.principal.kind = 'guest'
+  assert.equal((await call('prompts')).status, 403)
+  assert.equal((await call('goal', { method: 'POST' })).status, 403)
   assert.equal((await call('status?session=integration')).status, 403)
   peer.principal.kind = 'owner'
   const response = await call('events?session=integration')
@@ -392,6 +401,7 @@ it('serves authenticated HTTP and SSE when WebServer loads after the verifier, t
   const initial = await reader.read()
   assert.match(new TextDecoder().decode(initial.value), /^data: /)
   await verifier.dispose()
+  assert.equal((await call('prompts')).status, 404)
   assert.equal((await reader.read()).done, true)
   assert.equal((await call('status?session=integration')).status, 404)
 })

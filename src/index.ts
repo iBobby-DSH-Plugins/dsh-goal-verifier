@@ -31,7 +31,10 @@ import type {
 import { DEFAULT_VERIFIER_CONFIG } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
-export { GET_GOAL_DESCRIPTION, installGoalToolMask } from './tool-mask.js'
+import { installDevelopmentGoals } from './development-goals.js'
+import { jsonResponse, queryParam, readJsonBody } from './http.js'
+
+export { CREATE_GOAL_DESCRIPTION, GET_GOAL_DESCRIPTION, installGoalToolMask } from './tool-mask.js'
 export { createWaitSourcesTracker, compactLabel } from './wait-sources.js'
 export { DEFAULT_VERIFIER_CONFIG, escapeGoalPromptText, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
 export { installGoalVerifierDriver } from './driver.js'
@@ -76,6 +79,8 @@ export const name = 'goal-verifier'
 export const inject = ['agents', 'goals', 'sessions', 'llm']
 
 export interface Config {
+  /** Built-in development prompt inherited by new sessions. */
+  defaultGoal?: string
   /** Optional provider override for verifier calls; empty reuses the session model. */
   verifierProvider?: string
   /** Optional model override for verifier calls; empty reuses the session model. */
@@ -87,13 +92,12 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
+  defaultGoal: z.string().default('prototype'),
   verifierProvider: z.string().default(''),
   verifierModel: z.string().default(''),
   verifierReasoningEffort: z.string().default(''),
   maxTokens: z.number().step(1).min(64).default(4096),
 })
-
-const MAX_JSON_BODY_BYTES = 64 * 1024
 
 function resolvePluginDefaults(config: Config | undefined): PluginVerifierDefaults {
   const verifierProvider = typeof config?.verifierProvider === 'string' ? config.verifierProvider.trim() : ''
@@ -136,54 +140,6 @@ function isLocalBrowserRequest(req: IncomingMessage): boolean {
   const origin = req.headers.origin
   if (origin === undefined) return true
   try { return new URL(origin).hostname === hostname } catch { return false }
-}
-
-function jsonResponse(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(JSON.stringify(body))
-}
-
-function queryParam(req: IncomingMessage, key: string): string {
-  try { return new URL(req.url ?? '/', 'http://goal-verifier.local').searchParams.get(key)?.trim() ?? '' } catch { return '' }
-}
-
-async function readJsonBody(req: IncomingMessage): Promise<{ ok: true; value: unknown } | { ok: false; status: number; error: string }> {
-  return await new Promise((resolve) => {
-    const chunks: Buffer[] = []
-    let total = 0
-    let settled = false
-    const finish = (result: { ok: true; value: unknown } | { ok: false; status: number; error: string }) => {
-      if (settled) return
-      settled = true
-      resolve(result)
-    }
-    req.on('data', (chunk: Buffer | string) => {
-      if (settled) return
-      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-      total += buf.length
-      if (total > MAX_JSON_BODY_BYTES) {
-        finish({ ok: false, status: 413, error: 'request body too large' })
-        return
-      }
-      chunks.push(buf)
-    })
-    req.on('end', () => {
-      if (settled) return
-      const text = Buffer.concat(chunks).toString('utf8').trim()
-      if (text.length === 0) {
-        finish({ ok: false, status: 400, error: 'empty request body' })
-        return
-      }
-      try {
-        finish({ ok: true, value: JSON.parse(text) })
-      } catch {
-        finish({ ok: false, status: 400, error: 'invalid json body' })
-      }
-    })
-    req.on('error', () => {
-      finish({ ok: false, status: 400, error: 'failed to read request body' })
-    })
-  })
 }
 
 async function listCatalogProviders(ctx: HostContext): Promise<VerifierCatalogProvider[]> {
@@ -266,12 +222,14 @@ export function apply(ctx: HostContext, config?: Config): void {
   // 2. Install verifier-backed goal round driver with wakeup-source deferral & hot model config.
   const driver = installGoalVerifierDriver(ctx, currentVerifierConfig)
 
+  const developmentRoutes = installDevelopmentGoals(ctx, config)
+
   // 3. Serve loopback-only status, SSE, and verifier model config endpoints when webServer is composed.
   ctx.inject(['webServer'], web => {
     const openStreams = new Set<() => void>()
     type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
     // WebServer keys registrations by kind and path, independently of method.
-    const serve = (path: string, get: Handler, post?: Handler): void => {
+    const serve = (path: string, get: Handler | undefined, post?: Handler): void => {
       web.effect(() => web.webServer.register({
         kind: 'exact',
         auth: 'required',
@@ -281,12 +239,17 @@ export function apply(ctx: HostContext, config?: Config): void {
             jsonResponse(res, 403, { error: 'forbidden' })
             return
           }
-          if (req.method === 'GET') return get(req, res)
+          if (req.method === 'GET' && get) return get(req, res)
           if (req.method === 'POST' && post) return post(req, res)
-          res.writeHead(405, { allow: post ? 'GET, POST' : 'GET' })
+          res.writeHead(405, { allow: get && post ? 'GET, POST' : post ? 'POST' : 'GET' })
           res.end()
         },
       }), 'goal-verifier: ' + path)
+    }
+
+    for (const route of developmentRoutes) {
+      if (route.method === 'GET') serve(route.path, route.handler)
+      else serve(route.path, undefined, route.handler)
     }
 
     const status: Handler = async (req, res) => {

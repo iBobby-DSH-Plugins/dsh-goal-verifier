@@ -1,16 +1,19 @@
 # dsh-goal-verifier
 
-Replaces DeepSeek Harness's built-in `goal-round-driver` with a three-state post-turn verifier (`complete` / `blocked` / `continue`), removes `update_goal` (while keeping `create_goal` and `get_goal`), defers verification while any automatic wake-up source is active, and shows a live waiting indicator with hover details on the Goal bar.
+Provides development prompt presets and automatic goal verification. Replaces DeepSeek Harness's built-in `goal-round-driver` with a three-state post-turn verifier (`complete` / `blocked` / `continue`), removes `update_goal` (while keeping `create_goal` and `get_goal`), defers verification while any automatic wake-up source is active, and shows a live waiting indicator with hover details on the Goal bar.
 
 ## Compatibility
 
 Verified: DSH 0.3.0-rc.1 (source review and automated checks). Desktop testing is still pending.
 
-Node requirement: `^22.19.0 || >=24.0.0`. Compatible with `dsh-mode-mod` (`create_goal` description override is preserved).
+Node requirement: `^22.19.0 || >=24.0.0`.
 
-The status stream and model settings require an authenticated owner on the local Web server.
+The status stream, development presets and model settings require an authenticated owner on the local Web server.
 
 ## Features
+
+- **[Development prompts](docs/development-prompts.md)** — choose one of seven built-in presets or create your own in Settings → System prompt management. Use the star in New Session to set the project default. Switch presets from the conversation header. The choice changes how the agent approaches work and does not start an automatic verification loop.
+- **Goal creation** — the `create_goal` description tells the model to wait for an explicit request for persistent work. The tool keeps its original arguments, execution and permissions.
 
 - **Three-state post-turn verifier (`complete` / `blocked` / `continue`)**:
   - Runs a cache-reusing no-tool `ctx.llm.stream()` verification call after a turn settles (`purpose: 'goal-verifier'`, reusing the session's derived messages, header tools, and `toolHistory()`, without mutating session history).
@@ -49,6 +52,7 @@ Append `#<commit-sha>` to pin an exact revision. For Desktop, quit Desktop first
 
 By default the verifier follows the session's current provider and model for warm KV prefix-cache reuse. You can choose a dedicated verification model (and optional reasoning effort) directly at the bottom of **Settings → Models** (`目标检验模型`), which persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes precedence over static plugin config. Optional fallback config fields on the `goal-verifier` row in `cordis.patch.yml`:
 
+- `defaultGoal` sets the global development prompt. Use a built-in ID (default `prototype`) or `none`.
 - `verifierProvider` (`string`, default `""`): optional provider override (must be paired with `verifierModel`).
 - `verifierModel` (`string`, default `""`): optional model override.
 - `verifierReasoningEffort` (`string`, default `""`): optional reasoning effort for the dedicated verifier model.

@@ -2,9 +2,7 @@
  * Per-agent tool mask & upstream prompt/description cleanup:
  * - Hides update_goal from every agent that inherits it (via scoped
  *   tools.restrict({ deny: ['update_goal'] }) + monotonic tools.guard).
- * - Leaves create_goal untouched so user-requested goal creation and
- *   third-party create_goal description overrides (e.g. dsh-mode-mod) keep
- *   working cleanly.
+ * - Limits create_goal guidance to explicit requests, without changing execution.
  * - Replaces get_goal's upstream description (which references update_goal)
  *   with a clean read-only description, only on scopes where get_goal is
  *   already visible through the agent's full mask chain.
@@ -22,6 +20,10 @@ import type { Agent, HostContext, SystemPromptServiceLike, ToolDefinition, Tools
 
 const UPDATE_GOAL = 'update_goal'
 const GET_GOAL = 'get_goal'
+const CREATE_GOAL = 'create_goal'
+export const CREATE_GOAL_DESCRIPTION = 'Create a persistent goal only when the user explicitly asks you to '
+  + 'keep working across turns or to enable a "goal" or "目标". Complexity or multiple steps alone do not qualify.'
+
 const TOOL_GOAL_SECTION = 'tool:goal'
 
 /**
@@ -70,7 +72,7 @@ export function installGoalToolMask(ctx: HostContext): () => void {
     const disposeEffect = agentCtx.effect(() => {
       const probe = {}
       // Own tool registrations bypass the agent's own masks; inspecting through
-      // a child probe ensures get_goal is shadowed only when still admitted by
+      // a child probe ensures an inherited tool is shadowed only when still admitted by
       // every restriction along the agent's full scope chain.
       bindScopeParent(probe, scope)
       // A native registry in a private scope sees the underlying registrations
@@ -80,13 +82,6 @@ export function installGoalToolMask(ctx: HostContext): () => void {
       view.ctx.tools.setRoot(registrations)
 
       const liftMask = tools.restrict({ deny: [UPDATE_GOAL] })
-
-      let getGoalShadow: { source: ToolDefinition; tool: ToolDefinition; release: () => void } | undefined
-      const releaseGetGoalShadow = (): void => {
-        const current = getGoalShadow
-        getGoalShadow = undefined
-        current?.release()
-      }
 
       // Monotonic guard: even stale or raw calls to update_goal are denied
       // regardless of preset switches or tool registration order.
@@ -109,32 +104,41 @@ export function installGoalToolMask(ctx: HostContext): () => void {
           })
         : undefined
 
-      const refreshGetGoalShadow = (): void => {
-        const source = registrations.get(GET_GOAL, scopeParentOf(scope))
-        const visible = registrations.get(GET_GOAL, probe)
-        if (getGoalShadow !== undefined) {
-          if (source === getGoalShadow.source && visible === getGoalShadow.tool) return
-          releaseGetGoalShadow()
-          return // tools/change schedules another sync pass with the shadow removed.
+      // A shadow must follow the inherited registration across reconfiguration.
+      // Never replace an agent-local definition or bypass a preset restriction.
+      const describe = (name: string, description: string) => {
+        let shadow: { source: ToolDefinition; tool: ToolDefinition; release(): void } | undefined
+        const release = () => {
+          const current = shadow
+          shadow = undefined
+          current?.release()
         }
-        if (source === undefined || source.description === GET_GOAL_DESCRIPTION
-          || visible !== source || registrations.get(GET_GOAL, scope) !== source) return
-        const tool: ToolDefinition = { ...source, description: GET_GOAL_DESCRIPTION }
-        try {
-          getGoalShadow = { source, tool, release: tools.register(tool) }
-        } catch (error: unknown) {
-          ctx.logger.warn(`goal-verifier: could not override get_goal description for agent "${agent.id}": ${String(error)}`)
+        const refresh = () => {
+          const source = registrations.get(name, scopeParentOf(scope))
+          const visible = registrations.get(name, probe)
+          if (shadow) {
+            if (source === shadow.source && visible === shadow.tool) return
+            release()
+            return // tools/change schedules another pass.
+          }
+          if (!source || source.description === description || visible !== source
+            || registrations.get(name, scope) !== source) return
+          const tool = { ...source, description }
+          try {
+            shadow = { source, tool, release: tools.register(tool) }
+          } catch (error) {
+            ctx.logger.warn(`goal-verifier: cannot override ${name} for agent ${agent.id}: ${String(error)}`)
+          }
         }
+        return { release, refresh }
       }
-
-      const refresh = (): void => {
-        refreshGetGoalShadow()
-      }
+      const descriptions = [describe(CREATE_GOAL, CREATE_GOAL_DESCRIPTION), describe(GET_GOAL, GET_GOAL_DESCRIPTION)]
+      const refresh = () => { for (const item of descriptions) item.refresh() }
 
       const detach = (): void => {
         tracked.delete(agent)
         liftMask()
-        releaseGetGoalShadow()
+        for (const item of descriptions) item.release()
         releaseGuard()
         releaseSection?.()
         void view.dispose()

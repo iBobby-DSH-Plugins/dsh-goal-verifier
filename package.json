@@ -1,7 +1,7 @@
 {
   "name": "dsh-goal-verifier",
   "version": "0.1.0",
-  "description": "Three-state post-turn goal verifier (complete / blocked / continue) for DeepSeek Harness: disables update_goal, defers verification while subagents, background jobs, or session schedules are active, and shows a live waiting badge with hover details on the Goal bar.",
+  "description": "Development prompt presets with session and project defaults. Three-state post-turn goal verifier (complete / blocked / continue) for DeepSeek Harness: disables update_goal, defers verification while subagents, background jobs, or session schedules are active, and shows a live waiting badge with hover details on the Goal bar.",
   "type": "module",
   "license": "MIT",
   "icon": "./icon.svg",
@@ -15,7 +15,8 @@
     "./client": "./lib/client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./prompts/*": "./prompts/*"
   },
   "files": [
     "lib",
@@ -23,7 +24,9 @@
     "locale",
     "cordis.patch.yml",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "prompts",
+    "docs"
   ],
   "dsh": {
     "bundle": {

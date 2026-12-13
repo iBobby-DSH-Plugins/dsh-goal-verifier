@@ -126,7 +126,7 @@ describe('tool-mask against real DSH ToolsService, SystemPrompt, and tool-goal',
     assert.match(await assembledText(agent), /update_goal/)
   })
 
-  it('preserves a custom create_goal description shadow (dsh-mode-mod compatibility)', async () => {
+  it('preserves a custom create_goal description shadow', async () => {
     const { ctx, makeAgent } = await setupToolsEnv()
     const agent = await makeAgent('session-mask-compat')
     const customDesc = 'Create a persistent goal only when explicitly asked.'
@@ -187,6 +187,7 @@ it('suppresses update_goal in PTC bindings, generated SDK and prompt without cha
   assert.deepEqual(assembly.tools.map(tool => tool.name), ['run_code'])
   assert.doesNotMatch(renderPrompt(assembly), /update_goal/)
   assert.match(renderPrompt(assembly), /Read the current session goal and status/)
+  assert.match(registry.bindings(agent).find(tool => tool.name === 'create_goal').description, /only when the user explicitly asks/)
   assert.deepEqual(registry.bindings(agent).map(tool => tool.name).sort(), ['create_goal', 'get_goal'])
   dispose()
   assert.match(renderPrompt(await assemble()), /update_goal/)

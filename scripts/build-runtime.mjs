@@ -7,6 +7,11 @@ rmSync('lib', { recursive: true, force: true })
 await build({
   entry: [
     'src/index.ts',
+    'src/development-goals.ts',
+    'src/http.ts',
+    'src/presets.ts',
+    'src/preset-store.ts',
+    'src/errors.ts',
     'src/driver.ts',
     'src/verifier.ts',
     'src/wait-sources.ts',
@@ -37,7 +42,7 @@ await build({
   sourcemap: true,
   clean: false,
   dts: false,
-  deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'] },
+  deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'] },
   outputOptions: {
     entryFileNames: 'client.js',
     banner: 'window.__ModuleLoader__.load({ id: "dsh-goal-verifier", factory: (require) => {',

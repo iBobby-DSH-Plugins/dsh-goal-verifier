@@ -142,7 +142,10 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     assert.equal(goal.roundsStarted, 0)
     const verifierReq = adapter.requests.find(r => r.purpose === 'goal-verifier')
     assert.ok(verifierReq)
-    assert.ok(verifierReq.tools.some(t => t.name === 'create_goal'))
+    assert.equal(verifierReq.tools.find(t => t.name === 'create_goal')?.description, goalVerifier.CREATE_GOAL_DESCRIPTION)
+    const first = adapter.requests[0]
+    assert.equal(first.tools.find(t => t.name === 'create_goal')?.description, goalVerifier.CREATE_GOAL_DESCRIPTION)
+    assert.match(JSON.stringify(first.messages.filter(m => m.role === 'system')), /# Rapid Prototyping and Feasibility/)
     assert.ok(!verifierReq.tools.some(t => t.name === 'update_goal'))
     const getGoalSchema = verifierReq.tools.find(t => t.name === 'get_goal')
     assert.equal(getGoalSchema?.description, 'Read the current session goal and status.')
