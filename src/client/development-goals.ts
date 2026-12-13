@@ -1,3 +1,4 @@
+import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives';
 import * as React from 'react';
 import type { GoalState, PromptFields, PromptEntry, PromptPayload } from '../preset-protocol.js';
 import type { ClientContext, PickerProps } from './preset-contract.js';
@@ -93,7 +94,7 @@ const LABELS_ZH = {
 	promptLabel: "系统提示词",
 	promptPlaceholder: "输入要叠加到系统提示词中的完整文本…",
 	draftHint: "标题和系统提示词都填写后，才会出现在会话的预设选择器中。",
-	saved: "已保存",
+
 	saving: "保存中…",
 	dirty: "未保存",
 	saveFailed: "保存失败",
@@ -139,7 +140,7 @@ const LABELS_EN = {
 	promptLabel: "System prompt",
 	promptPlaceholder: "Enter the full text to layer onto the system prompt…",
 	draftHint: "A preset appears in the session picker once both its title and system prompt are filled in.",
-	saved: "Saved",
+
 	saving: "Saving…",
 	dirty: "Unsaved",
 	saveFailed: "Save failed",
@@ -489,15 +490,15 @@ function DevelopmentGoalPicker({ sessionId, developmentGoals, seat }: PickerProp
 const PROMPT_LIMITS = { title: 80, description: 200, prompt: 64 * 1024 };
 
 const managerStyles: Record<string, React.CSSProperties> = {
-	page: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0, maxWidth: "760px", height: "100%", minHeight: 0, boxSizing: "border-box", color: "var(--dsw-alias-label-primary, #0f1115)" },
-	header: { display: "flex", flexDirection: "column", gap: "12px", flexShrink: 0 },
-	title: { margin: 0, fontSize: "18px", fontWeight: 600 },
-	intro: { margin: 0, fontSize: "13px", color: "var(--dsw-alias-label-tertiary, #81858c)" },
+	page: { display: "flex", flexDirection: "column", gap: "24px", minWidth: 0, maxWidth: "720px", height: "100%", minHeight: 0, boxSizing: "border-box", color: "var(--dsw-alias-label-primary, #0f1115)" },
+	header: { display: "flex", flexDirection: "column", gap: "4px", flexShrink: 0 },
+	title: { margin: 0, fontSize: "16px", lineHeight: "24px", fontWeight: 500 },
+	intro: { margin: 0, fontSize: "14px", lineHeight: "22px", color: "var(--dsw-alias-label-tertiary, #81858c)" },
 	body: { display: "flex", gap: "16px", alignItems: "stretch", flexWrap: "wrap", minWidth: 0, flex: "1 1 auto", minHeight: 0 },
 	list: { flex: "0 0 190px", minWidth: "160px", display: "flex", flexDirection: "column", minHeight: 0 },
-	listScroll: { display: "flex", flexDirection: "column", gap: "3px", paddingRight: "2px", flex: "1 1 auto", minHeight: 0, overflowY: "auto" },
+	listScroll: { display: "flex", flexDirection: "column", gap: "4px", flex: "1 1 auto", minHeight: 0, overflowY: "auto" },
 	listFooter: { flexShrink: 0, paddingTop: "6px" },
-	editor: { flex: "1 1 300px", minWidth: "240px", display: "flex", flexDirection: "column", gap: "12px", minHeight: 0 },
+	editor: { flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: "12px", minHeight: 0 },
 	preset: { display: "flex", flexDirection: "column", gap: "12px", minWidth: 0, flex: "1 1 auto", minHeight: 0 },
 	group: { display: "flex", alignItems: "center", gap: "6px", padding: "6px 8px 2px", fontSize: "11px", lineHeight: "16px", letterSpacing: "0.03em", color: "var(--dsw-alias-label-caption, #adb2b8)" },
 	rowTitle: { flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "13px", lineHeight: "18px", fontWeight: 500 },
@@ -508,10 +509,10 @@ const managerStyles: Record<string, React.CSSProperties> = {
 	banner: { fontSize: "12px", lineHeight: "18px", padding: "8px 10px", borderRadius: "8px", border: "1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))", background: "var(--dsw-alias-bg-module-platform, #f5f6f7)", color: "var(--dsw-alias-label-secondary, #61666b)" },
 	field: { display: "flex", flexDirection: "column", gap: "6px", minWidth: 0, flexShrink: 0 },
 	label: { fontSize: "13px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary, #61666b)" },
-	input: { boxSizing: "border-box", width: "100%", height: "34px", padding: "0 10px", border: "1px solid transparent", borderRadius: "8px", background: "var(--dsw-alias-bg-module-platform, #f5f6f7)", color: "var(--dsw-alias-label-primary, #0f1115)", font: "inherit", fontSize: "13px", lineHeight: "20px", outline: "none" },
+
 	textarea: { boxSizing: "border-box", width: "100%", minHeight: "160px", maxHeight: "420px", padding: "10px", border: "1px solid transparent", borderRadius: "8px", background: "var(--dsw-alias-bg-module-platform, #f5f6f7)", color: "var(--dsw-alias-label-primary, #0f1115)", font: "inherit", fontSize: "13px", lineHeight: "20px", outline: "none", resize: "vertical", flexShrink: 0 },
-	button: { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "4px", height: "32px", padding: "0 12px", border: "1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.1))", borderRadius: "8px", background: "transparent", color: "var(--dsw-alias-label-primary, #0f1115)", font: "inherit", fontSize: "13px", cursor: "pointer" },
-	danger: { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "4px", height: "32px", padding: "0 12px", border: "1px solid transparent", borderRadius: "8px", background: "transparent", color: "var(--dsw-alias-state-error-primary, #ec1313)", font: "inherit", fontSize: "13px", cursor: "pointer" },
+
+
 };
 
 function promptKey(entry: PromptEntry) {
@@ -522,7 +523,7 @@ function statusText(status: string, message: string) {
 	if (status === "saving") return L.saving;
 	if (status === "dirty") return L.dirty;
 	if (status === "error") return message ? L.saveFailed + ": " + message : L.saveFailed;
-	return L.saved;
+	return null;
 }
 
 function PromptListRow({ entry, selected, onSelect }: { entry: PromptEntry; selected: boolean; onSelect(): void }) {
@@ -538,7 +539,7 @@ function PromptListRow({ entry, selected, onSelect }: { entry: PromptEntry; sele
 		title: description || entry.title || L.untitled,
 		"aria-pressed": selected,
 		style: {
-			display: "flex", flexDirection: "column", alignItems: "stretch", gap: "1px",
+			display: "flex", flexDirection: "column", alignItems: "stretch", gap: "2px",
 			width: "100%", padding: "7px 9px", textAlign: "left",
 			border: "1px solid " + (selected ? "var(--dsw-alias-border-l2, rgba(0,0,0,.1))" : "transparent"),
 			borderRadius: "8px",
@@ -557,7 +558,7 @@ function PromptTextField({ label, value, placeholder, maxLength, readOnly, multi
 	const focusStyle = focused && !readOnly
 		? { borderColor: "var(--dsw-alias-state-business-primary, #4176e6)", background: "var(--dsw-alias-bg-layer-1, #fff)" }
 		: null;
-	const base = multiline ? managerStyles.textarea : managerStyles.input;
+	const base = multiline ? managerStyles.textarea : undefined;
 	/* Fill mode stretches the prompt box to the column's remaining height. */
 	const grow = fill && multiline
 		? { flexGrow: 1, flexShrink: 1, flexBasis: "auto", height: "auto", minHeight: "160px", maxHeight: "none", resize: "none" }
@@ -579,14 +580,14 @@ function PromptTextField({ label, value, placeholder, maxLength, readOnly, multi
 		React.createElement("span", { style: managerStyles.label }, label),
 		multiline
 			? React.createElement("textarea", common)
-			: React.createElement("input", Object.assign({ type: "text" }, common)));
+			: React.createElement(Input, { ...common, style: undefined }));
 }
 
 function BuiltinPresetView({ preset }: { preset: PromptEntry }) {
 	useLabels();
 	return React.createElement("div", { style: managerStyles.preset },
 		React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 } },
-			React.createElement("span", { style: { fontSize: "14px", lineHeight: "22px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, preset.title),
+			React.createElement("span", { style: { fontSize: "14px", lineHeight: "22px", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, preset.title),
 			React.createElement("span", { style: managerStyles.badge }, L.builtinBadge)),
 		React.createElement(PromptTextField, { label: L.titleLabel, value: preset.title, readOnly: true }),
 		React.createElement(PromptTextField, { label: L.descriptionLabel, value: goalDescription(preset.id, preset.description), readOnly: true }),
@@ -672,7 +673,7 @@ function CustomPresetEditor({ preset, onLocalChange, onDeleted }: { preset: Prom
 	const incomplete = !draft.title.trim() || !draft.prompt.trim();
 	return React.createElement("div", { style: managerStyles.preset },
 		React.createElement("div", { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 } },
-			React.createElement("span", { style: { fontSize: "14px", lineHeight: "22px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, draft.title.trim() || L.untitled),
+			React.createElement("span", { style: { fontSize: "14px", lineHeight: "22px", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, draft.title.trim() || L.untitled),
 			React.createElement("span", { style: managerStyles.badge }, L.customBadge),
 			React.createElement("span", { style: { flex: 1 } }),
 			React.createElement("span", { style: status === "error" ? managerStyles.error : managerStyles.hint, title: message || undefined }, statusText(status, message))),
@@ -684,9 +685,9 @@ function CustomPresetEditor({ preset, onLocalChange, onDeleted }: { preset: Prom
 			confirming
 				? React.createElement(React.Fragment, null,
 					React.createElement("span", { style: managerStyles.hint }, L.deleteConfirm),
-					React.createElement("button", { type: "button", style: managerStyles.button, onClick: () => setConfirming(false), disabled: deleting }, L.cancel),
-					React.createElement("button", { type: "button", style: managerStyles.danger, onClick: remove, disabled: deleting }, deleting ? L.saving : L.deleteYes))
-				: React.createElement("button", { type: "button", style: managerStyles.danger, onClick: () => setConfirming(true), disabled: deleting }, L.deletePreset)));
+					React.createElement(Button, { size: "sm", variant: "outline", onClick: () => setConfirming(false), disabled: deleting }, L.cancel),
+					React.createElement(Button, { size: "sm", style: { color: "var(--dsw-alias-state-error-primary)" }, onClick: remove, disabled: deleting }, deleting ? L.saving : L.deleteYes))
+				: React.createElement(Button, { size: "sm", style: { color: "var(--dsw-alias-state-error-primary)" }, onClick: () => setConfirming(true), disabled: deleting }, L.deletePreset)));
 }
 
 function PromptManagerSection() {
@@ -761,7 +762,7 @@ function PromptManagerSection() {
 			React.createElement("h2", { style: managerStyles.title }, L.manageTitle),
 			React.createElement("p", { style: managerStyles.intro }, L.manageIntro)),
 		error ? React.createElement("div", { style: Object.assign({}, managerStyles.banner, managerStyles.error) }, error,
-			data === null ? React.createElement("button", { type: "button", style: Object.assign({}, managerStyles.button, { marginLeft: "8px", height: "26px", color: "inherit" }), onClick: load }, L.retry) : null) : null,
+			data === null ? React.createElement(Button, { size: "sm", variant: "outline", onClick: load }, L.retry) : null) : null,
 		notice ? React.createElement("div", { style: managerStyles.banner }, notice) : null,
 		data === null
 			? React.createElement("div", { style: managerStyles.hint }, loading ? L.loading : L.loadFailed)
@@ -785,18 +786,7 @@ function PromptManagerSection() {
 									onSelect: () => { setSelectedKey("custom:" + entry.id); setNotice(""); },
 								}))),
 					React.createElement("div", { style: managerStyles.listFooter },
-						React.createElement("button", {
-						type: "button",
-						onClick: add,
-						disabled: creating,
-						style: {
-								display: "flex", alignItems: "center", justifyContent: "center",
-								width: "100%", height: "34px", border: "1px dashed var(--dsw-alias-border-l2, rgba(0,0,0,.18))",
-								borderRadius: "8px", background: "transparent",
-								color: creating ? "var(--dsw-alias-label-caption, #adb2b8)" : "var(--dsw-alias-label-secondary, #61666b)",
-								font: "inherit", fontSize: "12px", cursor: creating ? "default" : "pointer",
-							},
-						}, "+ " + L.add))),
+						React.createElement(Button, { variant: "outline", size: "sm", style: { width: "100%" }, onClick: add, disabled: creating }, "+ " + L.add))),
 				React.createElement("div", { style: managerStyles.editor },
 					selected === null
 						? React.createElement("div", { style: managerStyles.hint }, L.emptySelection)
@@ -836,7 +826,7 @@ export function registerDevelopmentGoals(ctx: ClientContext) {
 	ctx.slots.inject("settings.section", () => ctx.slots.register({
 		name: "settings.section",
 		id: "goal-verifier-prompts",
-		order: 25,
+		order: 1020,
 		label: () => L.manageTitle,
 	}, PromptManagerSection));
 }

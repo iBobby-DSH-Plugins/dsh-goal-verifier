@@ -37,7 +37,7 @@ test('built Client keeps the native hero, header and settings registrations', ()
   assert.deepEqual(entries.map(({ options }) => [options.name, options.id, options.order]), [
     ['conversation.hero.options', 'goal-verifier-goal-picker', 0],
     ['conversation.session.header.actions', 'goal-verifier-goal-switch', 0],
-    ['settings.section', 'goal-verifier-prompts', 25],
+    ['settings.section', 'goal-verifier-prompts', 1020],
   ])
   assert.equal(entries[0].component, entries[1].component)
   assert.equal(entries[0].options.inject('session-a').seat, 'hero')
