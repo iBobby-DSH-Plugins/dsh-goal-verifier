@@ -196,6 +196,23 @@ describe('verification-store persistence', () => {
   })
 })
 
+it('retains every review of a long current goal across a cold reload', async () => {
+  const home = createTempHome()
+  const store = goalVerifier.createVerificationStore({ home })
+  const reason = '检查'.repeat(2100)
+  for (let iteration = 1; iteration <= 210; iteration++) {
+    store.upsert('long-session', {
+      id: 'check-' + iteration, goalId: 'long-task', revision: 1, iteration, turn: iteration,
+      outcome: 'incomplete', reason: iteration === 1 ? reason : 'pending', nextAction: 'verify',
+      startedAt: iteration, finishedAt: iteration,
+    }, iteration === 210)
+  }
+  await store.flush()
+  const records = goalVerifier.createVerificationStore({ home }).list('long-session')
+  assert.equal(records.length, 210)
+  assert.equal(records[0].reason, reason)
+})
+
 describe('in-conversation verification timeline lifecycle', () => {
   it('streams live running -> incomplete -> complete anchored by turn and restores on cold session reopen', async () => {
     const home = createTempHome()
@@ -205,7 +222,7 @@ describe('in-conversation verification timeline lifecycle', () => {
     const { ctx, routes } = await createTimelineHarness(async (options) => {
       if (options.purpose === 'goal-verifier') {
         const roundText = options.messages.at(-1)?.content?.[0]?.text ?? ''
-        if (roundText.includes('round 1/')) {
+        if (JSON.parse(roundText).goal.round === 1) {
           await firstVerifyGate
           return textChunks(JSON.stringify({
             decision: 'continue',

@@ -11,7 +11,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import z from '@deepseek-ai/schemastery'
-import type { HostContext } from './host-contract.js'
+import type { GenerateOptions, HostContext } from './host-contract.js'
 import { installGoalToolMask } from './tool-mask.js'
 import { installGoalVerifierDriver } from './driver.js'
 import {
@@ -76,7 +76,7 @@ export type {
 } from './protocol.js'
 
 export const name = 'goal-verifier'
-export const inject = ['agents', 'goals', 'sessions', 'llm']
+export const inject = ['agents', 'goals', 'sessions', 'llm', 'systemPrompt']
 
 export interface Config {
   /** Built-in development prompt inherited by new sessions. */
@@ -206,6 +206,20 @@ async function resolveRouteEfforts(
 }
 
 export function apply(ctx: HostContext, config?: Config): void {
+  // Keep the real DSH session for ownership, cancellation and accounting.
+  // pi-ai honors an explicit OpenCode routing header over the session default.
+  ctx.on('llm-pi-ai/request-headers', (
+    request: Pick<GenerateOptions, 'provider' | 'purpose' | 'sessionId'>,
+    headers: Headers,
+    next: () => Headers,
+  ) => {
+    if (request.provider === 'opencode-go' && request.purpose === 'goal-verifier'
+      && request.sessionId && !headers.has('x-opencode-session')) {
+      headers.set('x-opencode-session', `${request.sessionId}-verification`)
+    }
+    return next()
+  })
+
   const pluginDefaults = resolvePluginDefaults(config)
   let storedSelection: StoredVerifierModelConfig | undefined = readStoredVerifierModelSync(
     undefined,

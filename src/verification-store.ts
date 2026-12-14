@@ -18,7 +18,7 @@ import { dshHome } from './model-config-store.js'
 import type { GoalVerificationOutcome, GoalVerificationRecord } from './protocol.js'
 
 const STORE_VERSION = 1
-const MAX_RECORDS_PER_SESSION = 200
+const RECENT_RECORDS = 200
 const MAX_TEXT_CHARS = 4000
 const MAX_CACHED_SESSIONS = 128
 
@@ -56,6 +56,13 @@ export function verificationStoreFilePath(sessionId: string, home = dshHome()): 
   return join(verificationStoreDir(home), `${safePrefix}-${hash}.json`)
 }
 
+/** The current goal may span more turns than the UI history window. */
+function retainTimeline(records: GoalVerificationRecord[]): GoalVerificationRecord[] {
+  if (records.length <= RECENT_RECORDS) return records
+  const latest = records.at(-1)?.goalId
+  return records.filter((record, index) => record.goalId === latest || index >= records.length - RECENT_RECORDS)
+}
+
 function clampText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -83,8 +90,8 @@ function sanitizeRecord(raw: unknown, normalizeRunning: boolean): GoalVerificati
   const provider = clampText(r.provider)
   const model = clampText(r.model)
   const reasoningEffort = clampText(r.reasoningEffort)
-  const reason = clampText(r.reason)
-  const nextAction = outcome === 'incomplete' ? clampText(r.nextAction) : undefined
+  const reason = typeof r.reason === 'string' ? r.reason.trim() : undefined
+  const nextAction = outcome === 'incomplete' && typeof r.nextAction === 'string' ? r.nextAction.trim() : undefined
   const rawFinished = r.finishedAt
   const finishedAt = outcome === 'running'
     ? undefined
@@ -124,10 +131,7 @@ export function parseStoredVerifications(raw: unknown): StoredSessionVerificatio
     seen.add(parsed.id)
     records.push(parsed)
   }
-  const bounded = records.length > MAX_RECORDS_PER_SESSION
-    ? records.slice(records.length - MAX_RECORDS_PER_SESSION)
-    : records
-  return { version: STORE_VERSION, sessionId, records: bounded }
+  return { version: STORE_VERSION, sessionId, records: retainTimeline(records) }
 }
 
 /** Synchronously load persisted verification records for one session (empty list when missing/malformed). */
@@ -166,13 +170,10 @@ export async function writeSessionVerifications(
     const parsed = sanitizeRecord(item, false)
     if (parsed !== undefined) sanitized.push(parsed)
   }
-  const bounded = sanitized.length > MAX_RECORDS_PER_SESSION
-    ? sanitized.slice(sanitized.length - MAX_RECORDS_PER_SESSION)
-    : sanitized
   const payload: StoredSessionVerifications = {
     version: STORE_VERSION,
     sessionId,
-    records: bounded,
+    records: retainTimeline(sanitized),
   }
   const target = verificationStoreFilePath(sessionId, home)
   const dir = dirname(target)
@@ -261,10 +262,7 @@ export function createVerificationStore(options?: {
       if (idx >= 0) {
         nextList = [...current.slice(0, idx), cleaned, ...current.slice(idx + 1)]
       } else {
-        nextList = [...current, cleaned]
-        if (nextList.length > MAX_RECORDS_PER_SESSION) {
-          nextList = nextList.slice(nextList.length - MAX_RECORDS_PER_SESSION)
-        }
+        nextList = retainTimeline([...current, cleaned])
       }
       cache.set(sessionId, nextList)
       if (persist && cleaned.outcome !== 'running') {

@@ -5,7 +5,7 @@
  * 1. Automatic deferral while subagents, background jobs, or active session
  *    schedules can wake the agent, plus live status reporting for the Goal bar.
  * 2. Plan-mode isolation (never verifies or continues while plan mode is active).
- * 3. Cache-reusing three-state post-turn verifier (complete / blocked / continue).
+ * 3. Text-only three-state post-turn verifier (complete / blocked / continue).
  * 4. Preserved CAS, checkpoint, pre-step, cancellation, and teardown race fences.
  * @module dsh-goal-verifier/driver
  */
@@ -34,10 +34,12 @@ import type {
   GoalVerifierPhase,
   GoalVerifierStatusSnapshot,
   WakeupItem,
+  VerifierVerdict,
 } from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
+import { ObjectiveDelivery, isObjectiveContext } from './objective.js'
 import { createVerificationStore } from './verification-store.js'
-import { renderGoalContinuationPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
+import { GOAL_EXECUTION, renderGoalContinuationPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
 interface RoundIdentity {
@@ -56,6 +58,15 @@ interface RoundAttempt extends RoundIdentity {
 
 interface DriverState {
   readonly agent: Agent
+  readonly objective: ObjectiveDelivery
+  compactionOpen?: boolean
+  stopCheck?: number
+  pendingTool?: SessionEvent<'tool/call'>
+  quickRepeat?: {
+    call: SessionEvent<'tool/call'>
+    result: SessionEvent<'tool/result'>
+    count: number
+  }
   attempt: RoundAttempt | undefined
   competingQueued: boolean
   needsCheckpoint: boolean
@@ -70,8 +81,8 @@ interface DriverState {
   activeVerification: GoalVerificationRecord | undefined
   /** Published live status phase for the Goal bar UI. */
   statusPhase: GoalVerifierPhase
-  /** Last observed auto-wakeup items deferring this session. */
-  waitingItems: WakeupItem[]
+  /** Only compare adjacent automatic turns without tools or intervening user input. */
+  lastIdleReply?: { turn: number; text: string; reason: string; nextAction: string }
 }
 
 function isGoalRoundSource(source: MessageSource): source is GoalMessageSource {
@@ -104,15 +115,34 @@ function isPlanModeActive(ctx: HostContext, agent: Agent): boolean {
     const agentDirect = (agent.ctx as unknown as { get?: (name: string) => unknown }).get?.('planMode') as PlanModeServiceLike | undefined
     const root = ctx.get('planMode')
     const service = scoped ?? agentDirect ?? root
-    return service?.get(agent)?.active === true
+    const plan = service?.get(agent)
+    return (plan?.pending ?? plan?.active) === true
   } catch {
-    return false
+    return true
   }
 }
 
 /** Check whether a goal may receive automatic verification / continuation. */
 function drivable(goal: GoalView | undefined): goal is GoalView {
   return goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
+}
+
+// Advisory only. Repeated status is expected during a real foreground wait.
+// Track one adjacent pair by reference, never copy tool data into a prompt.
+function observeToolResult(state: DriverState, result: SessionEvent<'tool/result'>): void {
+  const call = state.pendingTool
+  const previous = state.quickRepeat
+  state.pendingTool = undefined
+  state.quickRepeat = undefined
+  if (!call || call.data.callId !== result.data.message.source.callId
+    || result.time - call.time >= 1000 || result.time < call.time) return
+  const repeated = previous && previous.call.data.turn === call.data.turn
+    && previous.call.data.step + 1 === call.data.step
+    && previous.call.data.name === call.data.name
+    && previous.call.data.arguments === call.data.arguments
+    && previous.result.data.message.isError === result.data.message.isError
+    && isDeepStrictEqual(previous.result.data.message.content, result.data.message.content)
+  state.quickRepeat = { call, result, count: repeated ? previous.count + 1 : 1 }
 }
 
 /** Latest completed 1-based Turn number recorded in this session, or 0 if none yet. */
@@ -126,6 +156,33 @@ function latestCompletedTurn(session: Session): number {
     }
   }
   return 0
+}
+
+/** Conservative loop detection. Repeated observations of a live process are valid progress. */
+function repeatedIdleReply(state: DriverState, turn: number, verdict: VerifierVerdict): boolean {
+  const previous = state.lastIdleReply
+  state.lastIdleReply = undefined
+  const events = state.agent.session.snapshotEvents()
+  let automatic = false
+  let text = ''
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (!event || event.type === 'turn/start') break
+    if (event.type === 'tool/call' || event.type === 'tool/result') return false
+    if (event.type === 'user/message') {
+      if (isGoalRoundSource(event.data.source)) automatic = true
+      else if (event.data.source.kind === 'user') return false
+    }
+    if (event.type === 'assistant/message') {
+      for (const block of event.data.message.content) {
+        if (block.type === 'text') text += block.text.trim()
+      }
+    }
+  }
+  if (!automatic || !text) return false
+  state.lastIdleReply = { turn, text, reason: verdict.reason, nextAction: verdict.nextAction }
+  return previous?.turn === turn - 1 && previous.text === text
+    && previous.reason === verdict.reason && previous.nextAction === verdict.nextAction
 }
 
 /** Snapshot equality ignoring updatedAt timestamp so SSE avoids redundant pushes. */
@@ -173,6 +230,7 @@ export function installGoalVerifierDriver(
     if (existing !== undefined) return existing
     const state: DriverState = {
       agent,
+      objective: new ObjectiveDelivery(),
       attempt: undefined,
       competingQueued: false,
       needsCheckpoint: false,
@@ -183,7 +241,6 @@ export function installGoalVerifierDriver(
       verifyAbort: undefined,
       activeVerification: undefined,
       statusPhase: 'idle',
-      waitingItems: [],
     }
     states.set(agent, state)
     return state
@@ -194,10 +251,19 @@ export function installGoalVerifierDriver(
     return ctx.goals.get(state.agent)
   }
 
+  function activeObjective(state: DriverState): GoalView | undefined {
+    const agent = state.agent
+    if (state.stopping || agent.session.header.origin === 'subagent'
+      || (agent.session.header.delegationDepth ?? 0) > 0) return
+    const goal = currentGoal(state)
+    return drivable(goal) && !isPlanModeActive(ctx, agent) ? goal : undefined
+  }
+
   function readyToDrive(state: DriverState): boolean {
     return ctx.fiber.state === FIBER_STATE_ACTIVE
       && !state.stopping
       && ctx.agents.get(state.agent.id) === state.agent
+      && !state.compactionOpen
       && state.agent.status === 'idle'
       && !state.competingQueued
       && state.agent.inbox.nextTurn.length === 0
@@ -281,7 +347,6 @@ export function installGoalVerifierDriver(
 
   function setDriverStatus(state: DriverState, phase: GoalVerifierPhase, items: WakeupItem[] = []): void {
     state.statusPhase = phase
-    state.waitingItems = items
     publishStatus(state.agent.session.id, items)
   }
 
@@ -471,6 +536,7 @@ export function installGoalVerifierDriver(
       state.requested = true
       return
     }
+    if (!activeObjective(state)) return
     if (waiting.length > 0) {
       setDriverStatus(state, 'waiting', waiting)
       return
@@ -478,7 +544,7 @@ export function installGoalVerifierDriver(
 
     // Skip verifier once immediately after idle /goal create, edit, or resume
     // so the agent actually starts working before verification evaluates it.
-    if (state.skipVerifyOnce) {
+    if (state.skipVerifyOnce || state.objective.changed(agent.session, goalAfterWaitCheck)) {
       state.skipVerifyOnce = false
       queueContinuationRound(state, goalAfterWaitCheck)
       return
@@ -493,7 +559,10 @@ export function installGoalVerifierDriver(
     setDriverStatus(state, 'verifying', [])
     let outcome
     try {
-      outcome = await runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, abortController.signal)
+      outcome = await runGoalVerifier(
+        ctx, agent, goalAfterWaitCheck, resolvedConfig, abortController.signal,
+        verificationStore.list(agent.session.id),
+      )
     } catch (error: unknown) {
       settleVerificationRecord(state, activeRecord.id, {
         outcome: abortController.signal.aborted ? 'cancelled' : 'failed',
@@ -519,7 +588,8 @@ export function installGoalVerifierDriver(
 
     // Recheck wait sources right before committing the verdict.
     const postVerifyWaiting = await waitSources.collect(agent)
-    if (!readyAfterCheckpoint(state)) {
+    if (!readyAfterCheckpoint(state) || state.activeVerification?.id !== activeRecord.id
+      || !drivable(currentGoal(state)) || isPlanModeActive(ctx, agent)) {
       settleVerificationRecord(state, activeRecord.id, { outcome: 'cancelled' })
       return
     }
@@ -594,6 +664,14 @@ export function installGoalVerifierDriver(
       return
     }
 
+    if (repeatedIdleReply(state, activeRecord.turn, verdict)) {
+      const message = `Two automatic rounds repeated the same reply and next action without using tools. ${verdict.reason}`
+      settleVerificationRecord(state, activeRecord.id, { outcome: 'blocked', reason: message })
+      ctx.goals.block(agent, goalRef(latest), { code: 'verifier-no-progress', message })
+      setDriverStatus(state, 'idle')
+      return
+    }
+
     settleVerificationRecord(state, activeRecord.id, {
       outcome: 'incomplete',
       provider: outcome.provider,
@@ -637,6 +715,29 @@ export function installGoalVerifierDriver(
       retire()
     })
   }
+
+  // The host diffs this section on every assembly, including the step after
+  // create_goal and the first ordinary request after pause or completion.
+  const prompt = ctx.get('systemPrompt')
+  prompt?.section({
+    name: 'goal-verifier:execution',
+    order: prompt.getSectionOrder('TOOL_GOAL') + 1,
+    text: ({ agent } = {}) => {
+      if (!agent || agent.session.header.origin === 'subagent' || (agent.session.header.delegationDepth ?? 0) > 0
+        || ctx.agents.get(agent.id) !== agent) return ''
+      return drivable(ctx.goals.get(agent)) && !isPlanModeActive(ctx, agent) ? GOAL_EXECUTION : ''
+    },
+  })
+
+  prompt?.section({
+    name: 'goal-verifier:repeated-observation',
+    order: prompt.getSectionOrder('TOOL_GOAL') + 2,
+    text: ({ agent } = {}) => {
+      if (!agent || (states.get(agent)?.quickRepeat?.count ?? 0) < 3
+        || !drivable(ctx.goals.get(agent)) || isPlanModeActive(ctx, agent)) return ''
+      return 'The same tool request returned identical results three or more times in under one second each. Reassess the stopping condition and what can still change. If monitoring is needed, advance the cursor or use a genuine foreground wait. Repetition alone proves neither completion nor a blocker.'
+    },
+  })
 
   ctx.effect(function* () {
     const offWaitChange = waitSources.onChange((sessionId) => {
@@ -709,6 +810,7 @@ export function installGoalVerifierDriver(
     ctx.on('goal/changed', ({ agent, change }: { agent: Agent; change: { operation: string } }) => {
       const state = stateFor(agent)
       state.needsCheckpoint = true
+      state.lastIdleReply = undefined
       abortVerification(state)
       if (change.operation === 'pause' && agent.status === 'running'
         && ctx.agents.currentInitiator() !== agent) {
@@ -722,7 +824,10 @@ export function installGoalVerifierDriver(
       requestDrive(state)
     })
 
-    ctx.on('goal/activation-changed', ({ sessionId }: { sessionId: SessionId }) => {
+    ctx.on('goal/activation-changed', ({ sessionId, goal }: { sessionId: SessionId; goal?: { activation: string } }) => {
+      const agent = ctx.agents.get(sessionId)
+      const state = agent && states.get(agent)
+      if (state && goal?.activation !== 'armed') abortVerification(state)
       publishStatus(sessionId)
     })
 
@@ -753,11 +858,48 @@ export function installGoalVerifierDriver(
       }
     })
 
-    ctx.on('session/event', (session: Session, event: SessionEvent) => {
+    ctx.on('session/event', (session: Session, event: SessionEvent | { type: 'plan/mode' }) => {
       const agent = ctx.agents.get(session.id)
       if (agent === undefined || agent.session !== session) return
       const state = stateFor(agent)
+      if (event.type !== 'plan/mode') {
+        const round = event.type === 'user/message' && event.data.source.kind === 'goal'
+        state.objective.observe(event, session, round ? currentGoal(state)?.maxGoalRounds : undefined)
+        if (event.type === 'compaction/start') state.compactionOpen = true
+        if (event.type === 'compaction/end') {
+          state.compactionOpen = false
+          // Idle maintenance never emits a running → idle edge. Resume only
+          // a pending goal mutation after its checkpoint has finished.
+          if (event.data.turn === null && state.needsCheckpoint) {
+            void agent.whenIdle().then(() => {
+              if (states.get(agent) === state && state.needsCheckpoint && !state.stopping) requestDrive(state)
+            })
+          }
+        }
+      }
+      if (event.type === 'turn/end' || event.type === 'user/message'
+        || event.type === 'goal/change' || event.type === 'plan/mode') {
+        state.pendingTool = undefined
+        state.quickRepeat = undefined
+      }
       switch (event.type) {
+        case 'tool/call': {
+          if (agent.session.header.origin !== 'subagent' && !agent.session.header.delegationDepth
+            && drivable(currentGoal(state)) && !isPlanModeActive(ctx, agent)) {
+            state.pendingTool = event
+          }
+          return
+        }
+        case 'tool/result':
+          observeToolResult(state, event)
+          return
+        case 'plan/mode': {
+          abortVerification(state)
+          queueMicrotask(() => {
+            if (states.get(agent) === state && agent.status === 'idle') requestDrive(state)
+          })
+          return
+        }
         case 'user/message': {
           const data = event.data as { id?: MessageId }
           if (state.attempt !== undefined && data.id === state.attempt.messageId) {
@@ -800,14 +942,67 @@ export function installGoalVerifierDriver(
         && !state.stopping && attempt !== undefined && attempt.phase === 'claimed'
         && !attempt.stale && sameQueued(content, source, attempt)
         && goal !== undefined && goal.id === source.goalId && goal.revision === source.revision
-        && drivable(goal)
+        && drivable(goal) && !isPlanModeActive(ctx, state.agent)
         && source.round === goal.roundsStarted + 1
+    }
+
+    // The tool batch is settled here and the turn is still open. A pending
+    // objective takes precedence over compaction and post-turn verification.
+    ctx.on('agent/turn-stopping', async ({ agent, signal }: { agent: Agent; signal: AbortSignal }) => {
+      const state = stateFor(agent)
+      function deliverEdit(): boolean {
+        if (signal.aborted || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return true
+        const goal = activeObjective(state)
+        if (!goal) return true
+        if (!state.objective.changed(agent.session, goal)) return false
+        const message = state.objective.propose(agent.session, goal, false)
+        if (message) agent.inject(message)
+        return true
+      }
+      if (deliverEdit() || state.compactionOpen || state.stopCheck === agent.session.seq) return
+      const engine = ctx.get('compaction')
+      if (engine?.config?.auto !== true) return
+      state.stopCheck = agent.session.seq
+      try {
+        await engine.compactIfNeeded(agent, 'pressure', signal)
+      } catch (error) {
+        signal.throwIfAborted()
+        if (state.compactionOpen) {
+          disarm(state)
+          throw error
+        }
+        ctx.logger.warn(`goal-verifier: post-turn pressure check failed: ${renderThrown(error)}`)
+      }
+      if (state.compactionOpen) {
+        disarm(state)
+        throw new Error('Goal compaction transaction did not close')
+      }
+      state.stopCheck = agent.session.seq
+      deliverEdit()
+    })
+
+    // Re-read after downstream admission and pre-step compaction. A queued
+    // stopping-boundary notice may have become stale before it was claimed.
+    function withObjective(agent: Agent, decision: PreStepDecision, hasRound: boolean): PreStepDecision {
+      if (decision.kind !== 'enter') return decision
+      const state = stateFor(agent)
+      const goal = activeObjective(state)
+      const messages = decision.messages.filter(message => !isObjectiveContext(message))
+      const notice = goal && state.objective.propose(agent.session, goal, hasRound)
+      if (notice) {
+        const index = messages.findIndex(message => isGoalRoundSource(message.source))
+        messages.splice(index < 0 ? messages.length : index, 0, notice)
+      }
+      return { ...decision, messages }
     }
 
     ctx.on('agent/pre-step', async ({ agent, messages, signal }: { agent: Agent; messages: UserMessage[]; signal: AbortSignal }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision> => {
       const submitted = messages.find((message): message is UserMessage & { source: GoalMessageSource } =>
         isGoalRoundSource(message.source))
-      if (submitted === undefined) return next()
+      if (submitted === undefined) {
+        const decision = await next()
+        return signal.aborted ? decision : withObjective(agent, decision, false)
+      }
       const { content, source } = submitted
       const state = stateFor(agent)
       let valid = false
@@ -864,7 +1059,7 @@ export function installGoalVerifierDriver(
         requestDrive(state)
         return { kind: 'reject' }
       }
-      return { ...decision, startsRequestSeries: true }
+      return withObjective(agent, { ...decision, startsRequestSeries: true }, true)
     })
 
     // Loading a lifecycle driver over existing agents never inherits hidden

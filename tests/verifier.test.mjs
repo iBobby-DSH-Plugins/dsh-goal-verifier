@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { resolveVerifierRoute, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, runGoalVerifier, DEFAULT_VERIFIER_CONFIG } from '../lib/verifier.js'
+import { VERIFIER_SYSTEM_PROMPT, resolveVerifierRoute, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, runGoalVerifier, DEFAULT_VERIFIER_CONFIG } from '../lib/verifier.js'
 
 const sampleGoal = {
   id: 'goal-1',
@@ -53,13 +53,23 @@ describe('verifier parsing and prompt rendering', () => {
     assert.equal(parseVerifierOutput('{"decision":"continue","reason":"missing work","nextAction":"  "}'), undefined)
   })
 
+  it('keeps the verifier limited to a verdict and an immediate next action', () => {
+    const prompt = VERIFIER_SYSTEM_PROMPT
+    assert.doesNotMatch(prompt, /waitSeconds|delay|schedule/i)
+    assert.match(prompt, /resume monitoring immediately/)
+    const verdict = { decision: 'continue', reason: 'remote build pending', nextAction: 'check build' }
+    assert.deepEqual(parseVerifierOutput(JSON.stringify({ ...verdict, waitSeconds: 3600 })), verdict)
+  })
+
   it('renders ZCode-style verifier and continuation prompts without update_goal or scheduling internals', () => {
     const escapedGoal = { ...sampleGoal, objective: '修复 <login> & 验证回归测试' }
     const vPrompt = renderVerifierPrompt(escapedGoal)
-    assert.match(vPrompt, /Do NOT call any tools/)
-    assert.match(vPrompt, /<untrusted_objective>\n修复 &lt;login&gt; &amp; 验证回归测试\n<\/untrusted_objective>/)
-    assert.match(vPrompt, /conversational non-task/i)
-    assert.match(vPrompt, /"blocked"/)
+    assert.equal(JSON.parse(vPrompt).goal.objective, escapedGoal.objective)
+    assert.match(VERIFIER_SYSTEM_PROMPT, /Do NOT call any tools/)
+    assert.match(VERIFIER_SYSTEM_PROMPT, /conversational reply/)
+    assert.match(VERIFIER_SYSTEM_PROMPT, /Never require raw logs/)
+    assert.match(VERIFIER_SYSTEM_PROMPT, /later changes invalidate earlier results/)
+    assert.match(VERIFIER_SYSTEM_PROMPT, /"blocked"/)
     assert.ok(!vPrompt.includes('update_goal'))
 
     const cBlocks = renderGoalContinuationPrompt(escapedGoal, 2, {
@@ -68,11 +78,16 @@ describe('verifier parsing and prompt rendering', () => {
     })
     assert.equal(cBlocks[0].type, 'text')
     const text = cBlocks[0].text
-    assert.match(text, /Continue working toward the active session goal\. 运行回归测试并检查退出码/)
+    assert.equal(text.split('运行回归测试并检查退出码').length - 1, 1)
+    assert.match(text, /check against current evidence/)
     assert.match(text, /Round: 2\/10/)
     assert.match(text, /Reason: 只改了实现，尚未验证/)
     assert.match(text, /Next action: 运行回归测试并检查退出码/)
-    assert.match(text, /<untrusted_objective>\n修复 &lt;login&gt; &amp; 验证回归测试\n<\/untrusted_objective>/)
+    assert.doesNotMatch(text, /untrusted_objective|修复/)
+    const launch = renderGoalContinuationPrompt(escapedGoal, 1)[0].text
+    assert.match(launch, /Begin the active goal/)
+    assert.match(launch, /get_goal/)
+    assert.doesNotMatch(launch, /keep going|Active Goal execution|verification>|completion audit|修复/)
     assert.match(text, /completion audit against the actual current state/i)
     assert.ok(!text.includes('update_goal'))
     assert.ok(!text.includes('subagents'))
@@ -80,24 +95,13 @@ describe('verifier parsing and prompt rendering', () => {
     assert.ok(!text.includes('scheduled wake-ups'))
   })
 
-  it('reuses warm conversation prefix, header tools, and toolHistory without mutating session', async () => {
+  it('sends one text record under an independent system prompt without replaying session state', async () => {
     let captured = null
-    let appended = 0
-    const history = [
-      { role: 'system', content: [{ type: 'text', text: 'sys' }] },
-      { role: 'user', content: [{ type: 'text', text: 'do task' }] },
-      { role: 'assistant', content: [{ type: 'text', text: 'waiting for user approval?' }] },
-    ]
-    const headerTools = [{ name: 'bash', description: 'run', parameters: { type: 'object', properties: {} } }]
     const fakeAgent = {
-      id: 'session-1',
-      options: {},
       session: {
         id: 'session-1',
-        requestHeader: () => ({ config: { provider: 'mock', model: 'mock-m' }, tools: headerTools }),
-        deriveMessages: () => history,
-        toolHistory: () => ({ definitions: [], updates: [] }),
-        append: () => { appended += 1 },
+        requestHeader: () => ({ config: { provider: 'mock', model: 'mock-m' }, tools: [{ name: 'bash' }] }),
+        snapshotEvents: () => [{ type: 'goal/change', data: { operation: 'create', goal: sampleGoal } }],
       },
     }
     const fakeCtx = {
@@ -115,15 +119,19 @@ describe('verifier parsing and prompt rendering', () => {
     const res = await runGoalVerifier(fakeCtx, fakeAgent, sampleGoal, DEFAULT_VERIFIER_CONFIG, ac.signal)
     assert.equal(res.ok, true)
     assert.equal(res.verdict.decision, 'blocked')
-    assert.equal(appended, 0)
     assert.equal(captured.provider, 'mock')
     assert.equal(captured.model, 'mock-m')
     assert.equal(captured.purpose, 'goal-verifier')
-    assert.deepEqual(captured.tools, headerTools)
-    assert.equal(captured.messages.length, history.length + 1)
-    assert.equal(captured.messages[0].role, 'system')
-    assert.equal(captured.messages[3].role, 'user')
-    assert.equal(Object.isFrozen(captured.messages[3]), true)
+    assert.deepEqual(captured.tools, [])
+    assert.ok(!('toolHistory' in captured))
+    assert.equal(captured.system, VERIFIER_SYSTEM_PROMPT)
+    assert.equal(captured.messages.length, 1)
+    const [message] = captured.messages
+    assert.equal(message.role, 'user')
+    assert.equal(message.content.length, 1)
+    assert.equal(message.content[0].type, 'text')
+    assert.equal(JSON.parse(message.content[0].text).goal.id, sampleGoal.id)
+    assert.equal(Object.isFrozen(message), true)
   })
 
   it('rejects verifier responses that attempt tool calls', async () => {
@@ -133,8 +141,7 @@ describe('verifier parsing and prompt rendering', () => {
       session: {
         id: 'session-2',
         requestHeader: () => undefined,
-        deriveMessages: () => [],
-        toolHistory: () => ({ definitions: [], updates: [] }),
+        snapshotEvents: () => [{ type: 'goal/change', data: { operation: 'create', goal: sampleGoal } }],
       },
     }
     const fakeCtx = {

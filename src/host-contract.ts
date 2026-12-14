@@ -6,6 +6,7 @@
  */
 
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
@@ -160,6 +161,7 @@ export interface LlmServiceLike {
 
 /** Optional Host services looked up dynamically via ctx.get(). */
 export interface OptionalHostServices {
+  compaction: Pick<BasicCompactionEngine, 'compactIfNeeded' | 'config'>
   subagents: SubagentRuntimeLike
   jobs: JobRegistryLike
   schedule: ScheduleServiceLike

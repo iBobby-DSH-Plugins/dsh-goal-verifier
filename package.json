@@ -80,7 +80,10 @@
     "@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.2",
     "@deepseek-ai/dsh-tool-registry-ptc": "0.3.0-rc.2",
     "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2"
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-compaction": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-compaction-basic": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-token-meter": "0.3.0-rc.2"
   },
   "packageManager": "pnpm@10.28.2",
   "scripts": {

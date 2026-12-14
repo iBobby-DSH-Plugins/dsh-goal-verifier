@@ -282,6 +282,9 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
     assert.equal(verifierReqs1[0].provider, 'verifierFast')
     assert.equal(verifierReqs1[0].model, 'fast-judge')
     assert.equal(verifierReqs1[0].reasoningEffort, 'low')
+    assert.equal(verifierReqs1[0].messages.length, 1)
+    assert.deepEqual(verifierReqs1[0].tools, [])
+    assert.match(verifierReqs1[0].messages[0].content[0].text, /开启 goal 任务 1/)
 
     // 6. Hot-switch back to follow-session -> next goal turn routes verifier back to primary/primary-big without restart!
     const reset = await invokeJsonRoute(postRoute, {
@@ -299,5 +302,7 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
     assert.equal(verifierReqs2[1].provider, 'primary')
     assert.equal(verifierReqs2[1].model, 'primary-big')
     assert.equal(verifierReqs2[1].reasoningEffort, undefined)
+    assert.equal(verifierReqs2[1].system, verifierReqs1[0].system)
+    assert.doesNotMatch(verifierReqs2[1].messages[0].content[0].text, /任务 1|goal_round/)
   })
 })

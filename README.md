@@ -10,16 +10,39 @@ Node requirement: `^22.19.0 || >=24.0.0`.
 
 The status stream, development presets and model settings require an authenticated owner on the local Web server.
 
+## Persistent execution with Goal
+
+Start a goal with `/goal <objective>` or explicitly ask the assistant to create one. An active, armed goal automatically enables persistent execution in the top-level session, even with the development preset set to **None**. The plugin keeps the selected provider, model and reasoning effort. It requires no special model setting.
+
+The assistant tracks unfinished requests, checks the result against the user's constraints, and tries another approach when progress stalls. A goal grants no extra permissions. Use `/goal pause` to stop and `/goal resume` to continue. Completion, blocking, clearing or disarming withdraws execution guidance on the next prompt assembly. Plan Mode suspends execution. Reopened sessions require explicit reactivation.
+
+The current objective is delivered as user-level context, separate from the execution instructions and the small round message. The first round starts the task. Later rounds repeat a short completion audit and include the latest verifier feedback once. An unchanged objective stays in the model history without being re-appended. If the objective is missing or truncated the agent can use `get_goal`.
+
+Editing a running goal updates the next admitted model step after the current tool batch has settled. Several edits before that step coalesce to the latest objective. Already dispatched work is not revoked. Changes that arrive as the model finishes trigger a same-turn follow-up before verification. A limit-only edit does not repeat the objective.
+
+At the stopping boundary of an active goal, the driver checks the host's enabled automatic compaction policy while the turn is still open. The host selects a balanced range and may skip summarization below its pressure threshold. A later step restores the objective if compaction removed it. A summary by itself never requests another turn or replaces the verifier's original evidence.
+
+For external operations without completion notifications, the main model is instructed to keep the turn open, use available foreground tools to wait between status checks, and follow the operation to its outcome. This depends on model behavior and access to a status tool. If the model ends prematurely, the verifier can request immediate continuation. It never schedules a delayed round.
+
+When the same tool and arguments produce identical results on three consecutive steps in under one second per call, the active agent receives a reminder to check the stopping condition, advance its cursor or wait. This reminder carries no tool data and cannot stop the operation. A changed observation or a real wait clears it.
+
+DSH jobs, subagents and existing schedules retain their native wake-ups. An active recurring schedule targeting this session can defer verification indefinitely.
+
 ## Features
 
 - **[Development prompts](docs/development-prompts.md)** — choose one of seven built-in presets or create your own in Settings → System prompt management. Use the star in New Session to set the project default. Switch presets from the conversation header. The choice changes how the agent approaches work and does not start an automatic verification loop.
 - **Goal creation** — the `create_goal` description tells the model to wait for an explicit request for persistent work. The tool keeps its original arguments, execution and permissions.
 
 - **Three-state post-turn verifier (`complete` / `blocked` / `continue`)**:
-  - Runs a cache-reusing no-tool `ctx.llm.stream()` verification call after a turn settles (`purpose: 'goal-verifier'`, reusing the session's derived messages, header tools, and `toolHistory()`, without mutating session history).
+  - Runs a read-only `ctx.llm.stream()` call with a dedicated system prompt and a single JSON evidence record. No verification prompt is written to the session.
+  - The selected provider receives the current objective and round, direct user text, visible assistant updates and final answers, edits and earlier verdicts for this goal. When the agent creates the goal, the request includes direct user input from the same turn. An idle `/goal` starts at creation, so include any essential earlier constraints in the objective.
+  - The JSON starts with the chronological transcript, including immutable goal creation and edit events. The current objective, revision, round limits and clock appear in the final goal snapshot. This keeps earlier text eligible for prefix caching across rounds and edits on the same model.
+  - On `openai-codex`, each completed turn ends a user message. Concatenating the text fragments restores the exact JSON, with the current snapshot in the last fragment. Other providers receive one user message. On `opencode-go`, the verifier uses a separate stable `x-opencode-session` header unless explicitly configured. Both routes retain the DSH session ID. Actual cache hits depend on the provider.
+  - The transcript uses original session events even after compaction. Message and verdict identities prevent duplicate delivery while retaining distinct entries with the same text. It excludes other goals, system prompts, synthetic messages, reasoning, attachments, tool schemas, arguments and results. Text quoted by a user or assistant is still included. The verifier evaluates specific reports of work and cannot independently inspect files or command output.
   - `complete`: marks the goal complete via `ctx.goals.complete()`.
-  - `blocked`: marks the goal blocked immediately via `ctx.goals.block(..., { code: 'verifier-blocked', message })` — including when the assistant asks the user for confirmation/authorization or hits an unresolvable blocker — without forcing three empty rounds.
+  - `blocked`: marks the goal blocked immediately via `ctx.goals.block(..., { code: 'verifier-blocked', message })` — when a required user decision or an unresolvable dependency prevents further independent work — without forcing three empty rounds.
   - `continue`: injects the next `<goal_round>` with the verifier's gap `reason` and `nextAction`.
+  - Stops a repeated loop with `verifier-no-progress` when two consecutive automatic turns use no tools and repeat the same answer, reason and immediate next action.
   - Skips verification once immediately after an idle `/goal` creation, edit, or resume so work executes before being verified; skips verification while Plan Mode is active; fails closed (`verifier-invalid-output` block or `disarm`) on invalid JSON, tool-call attempts, or transport failures.
 - **Removes `update_goal` everywhere, preserves `create_goal` & `get_goal`**:
   - Applies per-agent `tools.restrict({ deny: ['update_goal'] })` plus a monotonic execution guard, replaces `get_goal`'s description with a clean read-only summary (`Read the current session goal and status.`), and suppresses upstream `tool:goal` prompt instructions with empty text across all agents (top-level and subagents).
@@ -36,7 +59,7 @@ The status stream, development presets and model settings require an authenticat
   - Hovering (or focusing) the badge opens a body-portaled popover listing every active subagent, background command/job, and scheduled task being waited on. While the verifier itself is running, displays `正在核验目标` (`Verifying goal`).
 - **Dedicated goal verification model picker in Settings → Models**:
   - Appends a **目标检验模型** (`Goal verification model`) card to `settings.models.footer` at the bottom of the Models settings page.
-  - Defaults to following the active session model (reusing prefix cache), or lets you pick any configured provider/model (and optional reasoning effort when advertised by that model). Persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes effect immediately without restarting.
+  - Defaults to following the active session model, or lets you pick any configured provider/model (and optional reasoning effort when advertised by that model). Persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes effect immediately without restarting.
 
 ## Install or update
 
@@ -50,7 +73,7 @@ Append `#<commit-sha>` to pin an exact revision. For Desktop, quit Desktop first
 
 ## Configuration (optional)
 
-By default the verifier follows the session's current provider and model for warm KV prefix-cache reuse. You can choose a dedicated verification model (and optional reasoning effort) directly at the bottom of **Settings → Models** (`目标检验模型`), which persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes precedence over static plugin config. Optional fallback config fields on the `goal-verifier` row in `cordis.patch.yml`:
+By default the verifier follows the session's current provider and model. You can choose a dedicated verification model (and optional reasoning effort) directly at the bottom of **Settings → Models** (`目标检验模型`), which persists to `$DSH_HOME/plugin/data/goal-verifier/model-config.json` and takes precedence over static plugin config. Optional fallback config fields on the `goal-verifier` row in `cordis.patch.yml`:
 
 - `defaultGoal` sets the global development prompt. Use a built-in ID (default `prototype`) or `none`.
 - `verifierProvider` (`string`, default `""`): optional provider override (must be paired with `verifierModel`).
