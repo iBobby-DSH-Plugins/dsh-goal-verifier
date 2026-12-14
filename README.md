@@ -4,7 +4,7 @@ Provides development prompt presets and automatic goal verification. Replaces De
 
 ## Compatibility
 
-Verified: DSH 0.3.0-rc.1 (source review and automated checks). Desktop testing is still pending.
+Verified: DSH 0.3.0-rc.2 (source review and automated checks). Desktop testing is still pending.
 
 Node requirement: `^22.19.0 || >=24.0.0`.
 
