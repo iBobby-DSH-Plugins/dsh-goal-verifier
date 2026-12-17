@@ -42,6 +42,8 @@ import { createVerificationStore } from './verification-store.js'
 import { GOAL_EXECUTION, renderGoalContinuationPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
+export const GOAL_REPEATED_OBSERVATION = __PROMPT_GOAL_REPEATED_OBSERVATION__
+
 interface RoundIdentity {
   readonly goalId: GoalRef['id']
   readonly revision: number
@@ -735,7 +737,7 @@ export function installGoalVerifierDriver(
     text: ({ agent } = {}) => {
       if (!agent || (states.get(agent)?.quickRepeat?.count ?? 0) < 3
         || !drivable(ctx.goals.get(agent)) || isPlanModeActive(ctx, agent)) return ''
-      return 'The same tool request returned identical results three or more times in under one second each. Reassess the stopping condition and what can still change. If monitoring is needed, advance the cursor or use a genuine foreground wait. Repetition alone proves neither completion nor a blocker.'
+      return GOAL_REPEATED_OBSERVATION
     },
   })
 

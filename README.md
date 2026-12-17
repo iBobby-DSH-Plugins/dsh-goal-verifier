@@ -85,6 +85,7 @@ By default the verifier follows the session's current provider and model. You ca
 
 - `pnpm typecheck` — strict Host + Client TypeScript checks.
 - `pnpm build:runtime` — rebuild `lib/` Host ESM modules and Client `__ModuleLoader__` bundle.
+- `pnpm prompts:format` — format static prompt Markdown under `prompts/` to 80 columns before rebuilding.
 - `pnpm test` — candidate-built unit, tool-mask, HTTP/SSE, Client, and real-DSH E2E tests.
 - `pnpm check:dist` — verify committed `lib/` matches source, inspect packed tarball, and verify clean tarball + Git installation.
 - `pnpm check` — full `typecheck` + `test` + `check:dist`.

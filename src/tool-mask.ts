@@ -21,8 +21,7 @@ import type { Agent, HostContext, SystemPromptServiceLike, ToolDefinition, Tools
 const UPDATE_GOAL = 'update_goal'
 const GET_GOAL = 'get_goal'
 const CREATE_GOAL = 'create_goal'
-export const CREATE_GOAL_DESCRIPTION = 'Create a persistent goal only when the user explicitly asks you to '
-  + 'keep working across turns or to enable a "goal" or "目标". Complexity or multiple steps alone do not qualify.'
+export const CREATE_GOAL_DESCRIPTION = __PROMPT_CREATE_GOAL_DESCRIPTION__
 
 const TOOL_GOAL_SECTION = 'tool:goal'
 
@@ -30,7 +29,7 @@ const TOOL_GOAL_SECTION = 'tool:goal'
  * Clean read-only description for get_goal, removing upstream tool-goal's
  * reference to update_goal while preserving exact tool behavior.
  */
-export const GET_GOAL_DESCRIPTION = 'Read the current session goal and status.'
+export const GET_GOAL_DESCRIPTION = __PROMPT_GET_GOAL_DESCRIPTION__
 
 interface ScopedAgentContext extends Context {
   get(name: 'tools'): ToolsService | undefined

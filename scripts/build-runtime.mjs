@@ -1,5 +1,6 @@
 import { build } from 'tsdown'
 import { rmSync } from 'node:fs'
+import { promptDefines } from './prompt-markdown.mjs'
 
 // Only this package's generated runtime directory is owned by this build.
 rmSync('lib', { recursive: true, force: true })
@@ -33,6 +34,7 @@ await build({
   clean: false,
   dts: false,
   deps: { neverBundle: [/.*/] },
+  define: promptDefines(),
 })
 
 await build({

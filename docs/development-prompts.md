@@ -4,7 +4,7 @@ The picker controls one system-prompt section. It operates independently of the 
 
 ## Selection and storage
 
-The built-in IDs are `research`, `prototype`, `utility`, `host-extension`, `library`, `software` and `agent-runtime`. Their text ships in `prompts/*.txt`. Create, edit and delete additional entries in **Settings → System prompt management**. Drafts only become selectable once the title and body both contain text. Edits save after a short debounce, on blur and when the editor unmounts.
+The built-in IDs are `research`, `prototype`, `utility`, `host-extension`, `library`, `software` and `agent-runtime`. Their editable source is in `prompts/*.md`. Create, edit and delete additional entries in **Settings → System prompt management**. Drafts only become selectable once the title and body both contain text. Edits save after a short debounce, on blur and when the editor unmounts.
 
 The Host stores three JSON documents under `$DSH_HOME/plugin/data/goal-verifier/`.
 
@@ -15,6 +15,10 @@ The Host stores three JSON documents under `$DSH_HOME/plugin/data/goal-verifier/
 | `session-goal-overrides.json` | Session selections and retired text for deleted prompts |
 
 The session selection wins over the longest matching project path, followed by the global `defaultGoal` setting. An absent selection inherits. Choosing **None** blocks inheritance. The first assembly pins the inherited value, so later changes to a project default cannot move an existing conversation. A seeded fork owns its own selection. Subagents receive no development section.
+
+## Editing built-in prompts
+
+Built-in presets, the active-preset header, verifier and goal instructions, and the tool descriptions are static Markdown files under `prompts/`. Names use lowercase kebab-case. Run `pnpm prompts:format` to wrap plain paragraphs and list continuations to 80 columns. The formatter preserves blank lines, headings, lists and code blocks; a trailing backslash marks a required single line break. Run `pnpm build:runtime` afterwards. The build maps each `name.md` to `__PROMPT_NAME__` and removes soft wraps and the trailing backslash markers before embedding the text. `src/prompt-globals.d.ts` declares the compile-time prompt names. Runtime user-authored preset and prompt data are unchanged.
 
 ## Changing an active session
 

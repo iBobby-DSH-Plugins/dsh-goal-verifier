@@ -1,5 +1,5 @@
 /**
- * The seven development-goal system-prompt texts (texts in prompts/*.txt).
+ * The seven development-goal system-prompt texts (compiled from prompts/*.md).
  *
  * Goals are a dimension ORTHOGONAL to agent presets (modes): a mode picks the
  * toolset and persona through the preset registry, while a goal layers its
@@ -17,22 +17,15 @@
  * @module dsh-goal-verifier/presets
  */
 
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-/** Package root (the generated module lives in lib/). */
-const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-
 /** The seven development-goal system-prompt presets, in picker order. */
 export const GOALS = [
-  { id: 'research', file: 'research.txt', name: 'Research', description: 'Scientific research and algorithm experiments.' },
-  { id: 'prototype', file: 'prototype.txt', name: 'Prototype', description: 'Rapid prototyping and feasibility.' },
-  { id: 'utility', file: 'utility.txt', name: 'Utility', description: 'Small scripts and personal tools.' },
-  { id: 'host-extension', file: 'host-extension.txt', name: 'Host extension', description: 'Host plugins and application extensions.' },
-  { id: 'library', file: 'library.txt', name: 'Library', description: 'Reusable libraries, components, and SDKs.' },
-  { id: 'software', file: 'software.txt', name: 'Software', description: 'Long-lived applications and business software.' },
-  { id: 'agent-runtime', file: 'agent-runtime.txt', name: 'Agent runtime', description: 'Agent runtimes and protocol infrastructure.' },
+  { id: 'research', file: 'research.md', name: 'Research', description: 'Scientific research and algorithm experiments.' },
+  { id: 'prototype', file: 'prototype.md', name: 'Prototype', description: 'Rapid prototyping and feasibility.' },
+  { id: 'utility', file: 'utility.md', name: 'Utility', description: 'Small scripts and personal tools.' },
+  { id: 'host-extension', file: 'host-extension.md', name: 'Host extension', description: 'Host plugins and application extensions.' },
+  { id: 'library', file: 'library.md', name: 'Library', description: 'Reusable libraries, components, and SDKs.' },
+  { id: 'software', file: 'software.md', name: 'Software', description: 'Long-lived applications and business software.' },
+  { id: 'agent-runtime', file: 'agent-runtime.md', name: 'Agent runtime', description: 'Agent runtimes and protocol infrastructure.' },
 ]
 
 /**
@@ -40,26 +33,26 @@ export const GOALS = [
  * mid-session switch. It states the replacement relationship, keeps task
  * continuity, and bounds the change's effect — it grants nothing.
  */
-export const ACTIVE_PRESET_HEADER = [
-  '# Active Development Preset',
-  '',
-  'The following preset defines the engineering approach, implementation depth, and validation expectations for the active development mode.',
-  '',
-  'It supersedes any previously selected development preset in this session and applies to subsequent work, including the continuation of the current task.',
-  '',
-  'Preserve established facts, completed work, and prior user decisions. Do not restart or re-evaluate completed work solely because the preset changed.',
-  '',
-  'This preset does not grant additional permissions or override explicit user requirements, repository instructions, or tool restrictions.',
-].join('\n')
+export const ACTIVE_PRESET_HEADER = __PROMPT_ACTIVE_PRESET_HEADER__
+
+const PRESET_TEXTS: Readonly<Record<string, string>> = {
+  research: __PROMPT_RESEARCH__,
+  prototype: __PROMPT_PROTOTYPE__,
+  utility: __PROMPT_UTILITY__,
+  'host-extension': __PROMPT_HOST_EXTENSION__,
+  library: __PROMPT_LIBRARY__,
+  software: __PROMPT_SOFTWARE__,
+  'agent-runtime': __PROMPT_AGENT_RUNTIME__,
+}
 
 /**
- * Read every goal prompt from the package's prompts/ directory.
+ * Return every compiled goal prompt.
  * @returns goal id to trimmed text.
  */
 export function loadGoalTexts() {
   const texts: Record<string, string> = {}
   for (const goal of GOALS) {
-    texts[goal.id] = readFileSync(join(PACKAGE_ROOT, 'prompts', goal.file), 'utf8').trim()
+    texts[goal.id] = PRESET_TEXTS[goal.id]!.trim()
   }
   return texts
 }

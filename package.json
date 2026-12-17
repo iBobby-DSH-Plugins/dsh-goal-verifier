@@ -89,6 +89,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.client.json",
     "build:runtime": "node scripts/build-runtime.mjs",
+    "prompts:format": "node scripts/prompt-markdown.mjs",
     "test": "node scripts/check.mjs test",
     "check:dist": "node scripts/check.mjs dist",
     "check": "node scripts/check.mjs all"
