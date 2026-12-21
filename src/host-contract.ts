@@ -6,6 +6,7 @@
  */
 
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import type { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
@@ -100,6 +101,7 @@ export interface PromptSectionLike {
   readonly name: string
   readonly order: number
   readonly text: string | ((context?: { agent?: Agent }) => string)
+  readonly replacement?: string
   readonly retirement?: string
 }
 
@@ -142,6 +144,8 @@ export interface LlmModelInfoLike {
 export interface LlmResolvedModelInfoLike {
   readonly provider: string
   readonly id: string
+  readonly context?: { readonly contextWindow: number }
+  readonly defaultMaxTokens?: number
   readonly reasoning?: {
     readonly efforts: readonly {
       readonly id: string
@@ -161,7 +165,9 @@ export interface LlmServiceLike {
 
 /** Optional Host services looked up dynamically via ctx.get(). */
 export interface OptionalHostServices {
-  compaction: Pick<BasicCompactionEngine, 'compactIfNeeded' | 'config'>
+  compaction: Pick<BasicCompactionEngine, 'compactIfNeeded' | 'config' | 'compactRegion'>
+  tokenMeter: Pick<TokenMeter, 'measure'>
+  toolResultPruner: { pruneSession(session: Session): void }
   subagents: SubagentRuntimeLike
   jobs: JobRegistryLike
   schedule: ScheduleServiceLike

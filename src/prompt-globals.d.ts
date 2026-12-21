@@ -7,6 +7,7 @@ declare const __PROMPT_CREATE_GOAL_DESCRIPTION__: string
 declare const __PROMPT_GET_GOAL_DESCRIPTION__: string
 declare const __PROMPT_GOAL_CONTINUATION_RESUME__: string
 declare const __PROMPT_GOAL_EXECUTION__: string
+declare const __PROMPT_GOAL_EXECUTION_REPLACEMENT__: string
 declare const __PROMPT_GOAL_OBJECTIVE_CURRENT__: string
 declare const __PROMPT_GOAL_OBJECTIVE_TRUST__: string
 declare const __PROMPT_GOAL_OBJECTIVE_UPDATED__: string

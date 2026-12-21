@@ -18,9 +18,15 @@ The assistant tracks unfinished requests, checks the result against the user's c
 
 The current objective is delivered as user-level context, separate from the execution instructions and the small round message. The first round starts the task. Later rounds repeat a short completion audit and include the latest verifier feedback once. An unchanged objective stays in the model history without being re-appended. If the objective is missing or truncated the agent can use `get_goal`.
 
+Clearing a goal cancels its verification and its current automatic turn. It preserves chat history, queued user input and independently running session jobs. A new goal starts with fresh round counts and verification evidence. Previous goal messages remain historical context for the main model. To replace a paused goal, run `/goal clear` and then `/goal <objective>`.
+
 Editing a running goal updates the next admitted model step after the current tool batch has settled. Several edits before that step coalesce to the latest objective. Already dispatched work is not revoked. Changes that arrive as the model finishes trigger a same-turn follow-up before verification. A limit-only edit does not repeat the objective.
 
-At the stopping boundary of an active goal, the driver checks the host's enabled automatic compaction policy while the turn is still open. The host selects a balanced range and may skip summarization below its pressure threshold. A later step restores the objective if compaction removed it. A summary by itself never requests another turn or replaces the verifier's original evidence.
+Verifier suggestions give the assistant a starting point. The assistant should continue past intermediate milestones within the same turn, report progress briefly and finish when the requested outcome is verified or an applicable stopping condition is reached. Round counts track automatic rounds and impose no per-turn time limit.
+
+With DSH Basic automatic compaction enabled, a stopping Goal turn checks pressure at 85% of the routed model's effective threshold. The driver tries host tool-result pruning first. Below normal pressure it requests at most one early summary, preserving the system prompt, paired tool calls and results, the last response and the configured recent tail. It skips early summarization if the eligible history excluding an existing checkpoint is smaller than the 15% reserve. Native step checks and overflow recovery stay enabled. Large steps can still trigger mid-turn compaction.
+
+Summary state is historical. The next admitted step restores any missing objective with the live round count. A summary alone never requests another turn or replaces the verifier's original evidence.
 
 For external operations without completion notifications, the main model is instructed to keep the turn open, use available foreground tools to wait between status checks, and follow the operation to its outcome. This depends on model behavior and access to a status tool. If the model ends prematurely, the verifier can request immediate continuation. It never schedules a delayed round.
 

@@ -192,6 +192,9 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     assert.doesNotMatch(systems(adapter.requests[0]), /Active Goal execution/)
     assert.match(systems(adapter.requests[1]), /Active Goal execution/)
     assert.match(systems(adapter.requests[1]), /keep going/)
+    assert.match(systems(adapter.requests[1]), /take it in the same turn/)
+    assert.match(systems(adapter.requests[1]), /no time or work quota/)
+    assert.match(systems(adapter.requests[1]), /Do not end the turn to recap a milestone/)
     assert.equal(systems(adapter.requests[2]).match(/Active Goal execution/g).length, 1)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: '谢谢' }], source: { kind: 'user' } }))
     await agent.whenIdle()
@@ -764,7 +767,179 @@ describe('goal objective delivery', () => {
   })
 })
 
+describe('clearing goals in a shared conversation', () => {
+  it('rejects a cleared round still in pre-step and admits only the replacement', async () => {
+    const claimed = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose ? verified() : textChunks('done'))
+    ctx.on('agent/pre-step', async (_, next) => {
+      claimed.resolve()
+      await release.promise
+      return next()
+    })
+    const old = ctx.goals.create(agent, { objective: 'discard before admission' })
+    await claimed.promise
+    ctx.goals.clear(agent, old)
+    const fresh = ctx.goals.create(agent, { objective: 'current task' })
+    release.resolve()
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(adapter.requests.length, 2)
+    assert.equal(objectives(adapter.requests[0])[0].source.goalId, fresh.id)
+    assert.doesNotMatch(requestText(adapter.requests[0]), /discard before admission/)
+  })
+
+  it('delivers a user follow-up immediately after clearing a streaming round', async () => {
+    let signal
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (signal) return textChunks('ordinary response')
+      signal = opts.signal
+      return 'hang'
+    })
+    const old = ctx.goals.create(agent, { objective: 'old task' })
+    await waitFor(() => signal)
+    ctx.goals.clear(agent, old)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'chat instead' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    assert.ok(signal.aborted)
+    assert.deepEqual(adapter.requests.map(r => r.purpose ?? 'work'), ['work', 'work'])
+    assert.match(requestText(adapter.requests[1]), /verifier feedback as history/)
+    assert.match(requestText(adapter.requests[1]), /chat instead/)
+    assert.equal(ctx.goals.get(agent), undefined)
+  })
+
+  it('cancels active automatic work and starts a fresh first round immediately', async () => {
+    let oldSignal
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose === 'goal-verifier') return verified()
+      if (!oldSignal) {
+        oldSignal = opts.signal
+        return 'hang'
+      }
+      return textChunks('replacement done')
+    })
+    const old = ctx.goals.create(agent, { objective: 'old task' })
+    await waitFor(() => oldSignal)
+    ctx.goals.clear(agent, old)
+    const fresh = ctx.goals.create(agent, { objective: 'replacement task', maxGoalRounds: 7 })
+    assert.ok(oldSignal.aborted)
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(ctx.goals.get(agent).id, fresh.id)
+    assert.equal(ctx.goals.get(agent).roundsStarted, 1)
+    assert.deepEqual(adapter.requests.map(r => r.purpose ?? 'work'), ['work', 'work', 'goal-verifier'])
+    const work = adapter.requests[1]
+    assert.equal(objectives(work).at(-1).source.goalId, fresh.id)
+    assert.match(requestText(work), /Round: 1\/7/)
+    assert.doesNotMatch(requestText(adapter.requests[2]), /old task/)
+  })
+
+  it('ignores a late verdict after clear and isolates the replacement even with identical text', async () => {
+    const late = Promise.withResolvers()
+    let signal, work = 0
+    const { ctx, agent, adapter, routes } = await createRealHarness(opts => {
+      if (!opts.purpose) return textChunks(++work === 1 ? 'old answer' : 'new answer')
+      if (signal) return verified()
+      signal = opts.signal
+      return late.promise
+    })
+    const old = ctx.goals.create(agent, { objective: 'same task' })
+    await waitFor(() => signal)
+    ctx.goals.clear(agent, old)
+    const fresh = ctx.goals.create(agent, { objective: 'same task' })
+    assert.ok(signal.aborted)
+    try {
+      await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    } finally {
+      late.resolve(resumeWork())
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(work, 2)
+    const review = JSON.parse(requestText(adapter.requests.at(-1)))
+    assert.equal(review.goal.id, fresh.id)
+    assert.equal(review.goal.round, 1)
+    assert.deepEqual(review.conversation.map(e => e.kind), ['create', 'assistant_final'])
+    assert.equal(review.conversation[1].text, 'new answer')
+    assert.deepEqual((await fetchStatus(routes, agent.id)).body.verifications.map(v => [v.goalId, v.iteration, v.outcome]),
+      [[old.id, 1, 'cancelled'], [fresh.id, 1, 'complete']])
+  })
+
+  it('retires goal instructions and accepts ordinary chat after clear without further verification', async () => {
+    let signal
+    const { ctx, agent, adapter, routes } = await createRealHarness(opts => {
+      if (!opts.purpose) return textChunks('reply')
+      signal = opts.signal
+      return 'hang'
+    })
+    const old = ctx.goals.create(agent, { objective: 'temporary task' })
+    await waitFor(() => signal)
+    ctx.goals.clear(agent, old)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'ordinary chat' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    assert.ok(signal.aborted)
+    assert.equal(ctx.goals.get(agent), undefined)
+    const status = (await fetchStatus(routes, agent.id)).body
+    assert.equal(status.goalActive, false)
+    assert.equal(status.phase, 'idle')
+    assert.equal(status.verifications[0].outcome, 'cancelled')
+    assert.deepEqual(adapter.requests.map(r => r.purpose ?? 'work'), ['work', 'goal-verifier', 'work'])
+    const ordinary = requestText(adapter.requests.at(-1))
+    assert.match(ordinary, /verifier feedback as history/)
+    assert.match(ordinary, /ordinary chat/)
+    assert.equal(ordinary.match(/<goal_round>/g).length, 1)
+  })
+})
+
 describe('goal turn-end context pressure', () => {
+  it('scales the effective routed threshold after output and headroom reservations', async () => {
+    const { goalBudgets } = await import('../lib/goal-compaction.js')
+    const config = { thresholdRatio: 0.8, headroomTokens: 1000, retainTokens: 10,
+      modelPolicies: [{ provider: 'mock', model: 'large', thresholdRatio: 0.9, headroomTokens: 2000, retainRatio: 0.2 }] }
+    const route = { provider: 'mock', model: 'large', maxTokens: 3000 }
+    assert.deepEqual(goalBudgets(config, { config: route }, 20000, 1000),
+      { threshold: 15000, early: 12750, retain: 3400 })
+    assert.deepEqual(goalBudgets(config, { config: { ...route, provider: 'other', maxTokens: undefined } }, 20000, 1000),
+      { threshold: 16000, early: 13600, retain: 10 })
+  })
+
+  it('summarizes once before continuation below normal pressure and preserves a recent tool pair', async () => {
+    let step = 0, reviews = 0, pressure, prunes = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose === 'compaction') return textChunks('Historical Round: 4/256')
+      if (opts.purpose === 'goal-verifier') return ++reviews === 1 ? resumeWork() : verified()
+      if (++step === 1) return toolCallChunks('old', 'read_history', {})
+      if (step === 2) return toolCallChunks('recent', 'read_recent', {})
+      if (step === 3) {
+        // 10.6k is between the early threshold (9945) and normal threshold (11700).
+        const padding = 10600 - ctx.tokenMeter.measure(agent.session).totalTokens
+        assert.ok(padding > 0, String(padding))
+        return textChunks('diagnosed ' + 'data'.repeat(padding))
+      }
+      return textChunks('verified')
+    }, { compression: { retainTokens: 4000 } })
+    ctx.provide('toolResultPruner', { pruneSession(session) {
+      prunes++
+      pressure = ctx.tokenMeter.measure(session).totalTokens
+    } })
+    registerAction(ctx, 'read_history', async () => 'old-result '.repeat(1100))
+    registerAction(ctx, 'read_recent', async () => 'new-result '.repeat(1400))
+    ctx.goals.create(agent, { objective: 'repair the active issue', maxGoalRounds: 8 })
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(prunes, 1)
+    assert.ok(pressure >= 9945 && pressure < 11700, String(pressure))
+    assert.deepEqual(adapter.requests.map(r => r.purpose ?? 'work'),
+      ['work', 'work', 'work', 'compaction', 'goal-verifier', 'work', 'goal-verifier'])
+    const next = requestText(adapter.requests[5])
+    assert.match(next, /Historical Round: 4\/256/)
+    assert.match(next, /Round: 2\/8/)
+    assert.match(next, /task status in summaries as historical/)
+    assert.match(next, /repair the active issue/)
+    assert.match(next, /new-result/)
+    assert.doesNotMatch(next, /old-result/)
+    assert.match(next, /diagnosed/)
+    assert.equal(ctx.compaction.config.thresholdRatio, 0.65)
+    assert.doesNotMatch(requestText(adapter.requests.at(-1)), /Historical Round/)
+  })
+
+
   it('uses the host pressure policy, restores a shadowed objective and verifies original events', async () => {
     const sequence = []
     let reviews = 0

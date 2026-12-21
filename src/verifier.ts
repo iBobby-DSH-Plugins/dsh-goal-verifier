@@ -70,7 +70,7 @@ export function renderGoalContinuationPrompt(
     '<goal_round>',
     goalTime(goal),
     `Round: ${round}/${goal.maxGoalRounds}`,
-    launch ? 'Begin the active goal.' : 'Continue the current goal.',
+    launch ? 'Begin the active goal.' : 'Continue the full active goal.',
     'Use get_goal if the objective is missing or incomplete.',
   ]
   if (reason || nextAction) {

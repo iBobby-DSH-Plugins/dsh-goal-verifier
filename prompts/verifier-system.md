@@ -31,10 +31,11 @@ Decide exactly one:\
 - blocked: No independent authorized step remains because of a necessary human
   decision, unavailable capability, or exhausted alternatives. Explain the
   specific blocker. An optional question alone is insufficient.\
-- continue: Concrete work remains within scope. Give the smallest useful next
-  action addressing the gap. For a demonstrably pending external operation, have
-  the agent resume monitoring immediately. Avoid repeating failed approaches
-  without new evidence.\
+- continue: Concrete work remains within scope. Identify the unresolved outcome
+  and suggest a concrete starting action. Do not define a stopping point for the
+  next turn. For a demonstrably pending external operation, have the agent
+  resume monitoring immediately. Avoid repeating failed approaches without new
+  evidence.\
 Return only one raw JSON object with exactly these fields: {"decision":
 "complete" | "blocked" | "continue", "reason": string, "nextAction": string}.
 Use one listed decision. Keep reason concise. Cite decisive evidence or the

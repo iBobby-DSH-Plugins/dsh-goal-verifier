@@ -14,6 +14,7 @@ await build({
     'src/preset-store.ts',
     'src/errors.ts',
     'src/driver.ts',
+    'src/goal-compaction.ts',
     'src/objective.ts',
     'src/verifier.ts',
     'src/verifier-context.ts',

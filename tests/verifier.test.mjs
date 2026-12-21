@@ -57,6 +57,8 @@ describe('verifier parsing and prompt rendering', () => {
     const prompt = VERIFIER_SYSTEM_PROMPT
     assert.doesNotMatch(prompt, /waitSeconds|delay|schedule/i)
     assert.match(prompt, /resume monitoring immediately/)
+    assert.match(prompt, /unresolved outcome and suggest a concrete starting action/)
+    assert.match(prompt, /Do not define a stopping point/)
     const verdict = { decision: 'continue', reason: 'remote build pending', nextAction: 'check build' }
     assert.deepEqual(parseVerifierOutput(JSON.stringify({ ...verdict, waitSeconds: 3600 })), verdict)
   })
@@ -80,6 +82,8 @@ describe('verifier parsing and prompt rendering', () => {
     const text = cBlocks[0].text
     assert.equal(text.split('运行回归测试并检查退出码').length - 1, 1)
     assert.match(text, /check against current evidence/)
+    assert.match(text, /full objective/)
+    assert.match(text, /independently pursue the remaining work in this turn/)
     assert.match(text, /Round: 2\/10/)
     assert.match(text, /Reason: 只改了实现，尚未验证/)
     assert.match(text, /Next action: 运行回归测试并检查退出码/)

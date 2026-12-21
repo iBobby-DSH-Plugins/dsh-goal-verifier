@@ -46,6 +46,17 @@ function conversationFor(
   const start = events.findLastIndex(event => event.type === 'goal/change'
     && event.data.operation === 'create' && event.data.goal.id === goal.id)
   if (start < 0) throw new Error('Cannot verify a goal without its creation event.')
+  // A cancelled request can finish streaming after clear + create. Its
+  // assistant text belongs to the step that started before this objective.
+  let previousStepOpen = false
+  for (let i = start - 1; i >= 0; i--) {
+    const type = events[i]?.type
+    if (type === 'step/end' || type === 'turn/end' || type === 'turn/start') break
+    if (type === 'step/start') {
+      previousStepOpen = true
+      break
+    }
+  }
   let first = start
   for (let i = start - 1; i >= 0; i--) {
     const previous = events[i]
@@ -88,8 +99,12 @@ function conversationFor(
         if (text.trim()) entries.push({ kind: 'user', text })
         break
       }
+      case 'step/end':
+      case 'turn/start':
+        if (i > start) previousStepOpen = false
+        break
       case 'assistant/message': {
-        if (i < start || event.surfaceOp !== 'append') break
+        if (previousStepOpen || i < start || event.surfaceOp !== 'append') break
         if (duplicate(event.data.message.id)) break
         finalCandidate = undefined
         const { message, interrupted } = event.data

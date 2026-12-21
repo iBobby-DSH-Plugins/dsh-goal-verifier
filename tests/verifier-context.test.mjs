@@ -22,6 +22,15 @@ const start = turn => ({ type: 'turn/start', data: { turn } })
 const end = (turn, kind = 'completed') => ({ type: 'turn/end', data: { turn, reason: { kind } } })
 const review = { goalId: goal.id, turn: 2, revision: 1, iteration: 1, outcome: 'incomplete', reason: '还没验证', nextAction: '运行测试' }
 
+it('excludes late interrupted output of a cleared goal from the replacement evidence', () => {
+  const events = [start(1), { type: 'step/start' }, { type: 'goal/change', data: { operation: 'clear' } },
+    change('create', 1), assistant([text('stale interrupted answer')], true), { type: 'step/end' },
+    end(1, 'aborted'), start(2), assistant([text('fresh answer')]), end(2)]
+  const { conversation } = JSON.parse(renderVerifierPrompt(goal, events, []))
+  assert.deepEqual(conversation.map(e => e.kind), ['create', 'assistant_final'])
+  assert.equal(conversation[1].text, 'fresh answer')
+})
+
 it('keeps completed Codex turns as stable user messages without changing the JSON or session', async () => {
   const events = [change('create', 1, '原目标'), start(2), assistant([text('第一轮"}],')]), end(2)]
   const agent = { session: { id: 'owner', snapshotEvents: () => events } }
