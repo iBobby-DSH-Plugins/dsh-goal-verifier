@@ -1,3 +1,6 @@
+// DeepSeek Harness portions: Copyright (c) 2026 DeepSeek, MIT.
+// Original contributions: Copyright (c) 2026 iBobby, MITNC-1.0.
+// See docs/THIRD_PARTY_NOTICES.md for scope and the upstream license.
 /**
  * Verifier-backed same-session goal round driver.
  *

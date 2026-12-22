@@ -1,3 +1,6 @@
+// DeepSeek Harness portions: Copyright (c) 2026 DeepSeek, MIT.
+// Original contributions: Copyright (c) 2026 iBobby, MITNC-1.0.
+// See docs/THIRD_PARTY_NOTICES.md for scope and the upstream license.
 import { randomUUID } from 'node:crypto'
 import { compactCheckpointSource, CompactionId } from '@deepseek-ai/dsh-compaction'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'

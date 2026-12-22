@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Three-state post-turn goal verifier (complete / blocked / continue) for DeepSeek Harness: disables update_goal, defers verification while subagents, background jobs, or session schedules are active, and shows a live waiting badge with hover details on the Goal bar.",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "icon": "./icon.svg",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
@@ -25,6 +25,7 @@
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
+    "README.en.md",
     "prompts",
     "docs"
   ],
