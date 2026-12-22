@@ -1,37 +1,43 @@
-# dsh-goal-verifier
+# Goal Runner
 
 [简体中文](README.md) · English
 
-Extends Goal mode in DeepSeek Harness (DSH). The main agent works toward the objective. An independent verifier checks the result and writes the prompt for the next round when work remains.
+Keep the main agent working while a separate verifier checks completion and plans the next steps.
 
-Verified with DSH 0.3.0-rc.4 through source review and automated checks. Desktop testing is pending.
-Requires Node.js `^22.19.0 || >=24.0.0`.
+DSH 0.3.0-rc.4 verified by source review, automated checks and isolated Web loading. Desktop testing on this version is pending.
+
+Plugin Node.js range `^22.19.0 || >=24.0.0`
 
 ## Install and use
 
-In DSH, open **Plugins → Add plugin**, paste the GitHub URL below, install the plugin and restart DSH.
+In DSH Desktop, open Plugins → Add plugin → Git repository and paste this URL. Quit and reopen DSH after installation.
 
 ```text
 https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier.git
 ```
 
-Try `/goal Fix garbled Chinese filenames in exports, add a regression test and verify the fix`. Use `/goal pause`, `/goal resume` and `/goal clear` to manage the goal.
+Try the command below. Use `/goal pause` to pause, `/goal resume` to resume and `/goal clear` to clear the goal.
 
-The verifier uses the session model by default. Choose a dedicated model under **Settings → Models → Goal verification model**. With dsh-codex, disable native compaction or select a summarization model that returns text.
+```text
+/goal Fix garbled Chinese filenames on export, add a regression test and verify the fix.
+```
 
-## Goal features
+![Verifier accepts the calendar headings](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
-- Starting a goal enables persistent execution.
-- In a [separate context](prompts/verifier-system.md), the verifier decides whether to continue, complete or block the goal.
-- The verifier [checks for changes](prompts/goal-adjustment.md) using only the current goal and new user messages.
-- Dedicated prompts generate [checkpoints](prompts/goal-checkpoint.md) and [end-of-turn summaries](prompts/goal-work-summary.md).
-- The main agent resumes from the latest goal and the verifier’s handoff.
-- After two rounds without meaningful progress, the verifier suggests a new approach.
-- Verification pauses while the session awaits an automatic wake-up.
-- The main agent polls external tasks that lack completion notifications.
-- The chat shows pending tasks and the reasons for each verdict.
+Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Settings → Models. With dsh-codex, disable native compaction or choose a compaction model that returns text.
 
-## Comparison with other agents
+## Compared with native Goal
+
+| Behavior | Goal Runner | Native DSH 0.3.0-rc.2 |
+|---|---|---|
+| Completion | Separate verifier decides whether to continue, complete or report a blocker | Main agent calls `update_goal` |
+| Follow-up requests | Separate check for changes to the objective | Main agent edits on explicit request |
+| Resuming | Updated objective and handoff | Goal and turn reminder appended to the conversation |
+
+[Work summaries](https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier/blob/main/prompts/goal-work-summary.md) and final answers go to the [verifier](https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier/blob/main/prompts/verifier-system.md). After two attempts without substantive progress it suggests a different strategy. The agent polls external work when completion notifications are unavailable.
+
+<details>
+<summary>Full comparison with Codex and ZCode</summary>
 
 | Aspect | This plugin | Native DSH | Codex | ZCode |
 | --- | --- | --- | --- | --- |
@@ -41,10 +47,12 @@ The verifier uses the session model by default. Choose a dedicated model under *
 | Continuation | Latest objective and a dedicated handoff | Appends objective and round count to the session | Prompts for progress, budget and completion checks | Appends the reason and suggested next action to the session |
 | Blockers | Can block as soon as independent work is exhausted | Same blocker for at least 3 consecutive rounds by default | Same blocker for at least 3 consecutive turns | Failed check with a suggested way to unblock |
 
-## Code sources, licenses and design references
+</details>
+
+## Sources and licensing
 
 Original code, prompts and documentation are licensed under [MITNC-1.0](LICENSE). The upstream portions from DeepSeek Harness retain their MIT license and are exempt from the additional MITNC-1.0 restrictions. The comparison uses the following source revisions.
 
-- [DeepSeek Harness 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee/packages/goal) · Parts of the continuation scheduler are adapted from the native Goal driver. See [DeepSeek’s MIT notice](docs/THIRD_PARTY_NOTICES.md).
+- [DeepSeek Harness 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee/packages/goal) · Parts of the continuation scheduler are adapted from the native Goal driver. See [DeepSeek’s MIT notice](https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier/blob/main/docs/THIRD_PARTY_NOTICES.md).
 - [Codex ef5c017](https://github.com/openai/codex/tree/ef5c0178b76343c8727a907f4ea56066b95fc2a7/codex-rs/ext/goal) · Design reference for persistence and completion audits. [Apache-2.0](https://github.com/openai/codex/blob/ef5c0178b76343c8727a907f4ea56066b95fc2a7/LICENSE)
 - [ZCode 4.2.0](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/runtime/methods/target-completion-verification.ts) · Design reference for independent verification and inline verification history. [Apache-2.0](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/LICENSE)
