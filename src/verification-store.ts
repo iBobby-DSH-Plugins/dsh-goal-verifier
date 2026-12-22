@@ -48,12 +48,16 @@ export function verificationStoreDir(home = dshHome()): string {
  * distinct session ids.
  */
 export function verificationStoreFilePath(sessionId: string, home = dshHome()): string {
+  return join(verificationStoreDir(home), sessionFileStem(sessionId) + '.json')
+}
+
+export function sessionFileStem(sessionId: string): string {
   const safePrefix = sessionId
     .replace(/[^A-Za-z0-9._-]+/g, '_')
     .replace(/^[._-]+/, '')
     .slice(0, 64) || 'session'
   const hash = createHash('sha256').update(sessionId).digest('hex').slice(0, 12)
-  return join(verificationStoreDir(home), `${safePrefix}-${hash}.json`)
+  return `${safePrefix}-${hash}`
 }
 
 /** The current goal may span more turns than the UI history window. */

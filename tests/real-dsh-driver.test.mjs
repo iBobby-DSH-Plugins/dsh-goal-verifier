@@ -1,7 +1,7 @@
 import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { after, afterEach, describe, it } from 'node:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -20,6 +20,7 @@ import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import ToolsService from '@deepseek-ai/dsh-tools'
+import { AdjustmentLog, adjustmentLogPath } from '../lib/adjustment-log.js'
 import * as goalVerifier from '../lib/index.js'
 import { GOAL_CHECKPOINT, GOAL_WORK_SUMMARY, useGoalCheckpoint } from '../lib/goal-compaction.js'
 
@@ -96,6 +97,26 @@ async function waitFor(predicate, timeoutMs = 4000) {
   }
   throw new Error('waitFor timed out')
 }
+
+async function adjustmentRecord(agent) {
+  const path = adjustmentLogPath(agent.session.id)
+  const line = await waitFor(() => existsSync(path) && readFileSync(path, 'utf8').trim())
+  const record = JSON.parse(line)
+  assert.equal(record.sessionId, agent.session.id)
+  const ids = agent.session.snapshotEvents()
+    .filter(e => e.type === 'user/message' && e.data.source.kind === 'user').map(e => e.data.id)
+  assert.deepEqual(record.messageIds, ids)
+  assert.ok(record.durationMs >= 0 && record.startedAt > 0)
+  return record
+}
+
+it('isolates adjustment log failures from the caller', async () => {
+  const warnings = []
+  const log = new AdjustmentLog(message => warnings.push(message), import.meta.filename)
+  log.append({ sessionId: 'test' })
+  await log.flush()
+  assert.equal(warnings.length, 1)
+})
 
 const contexts = []
 afterEach(async () => {
@@ -1163,7 +1184,9 @@ describe('isolated user steering', () => {
       return textChunks('visible result ' + step)
     }, { adjust: async () => {
       await gate.promise
-      return textChunks(JSON.stringify({ decision: 'update', objective: 'Use simulator only' }))
+      const chunks = textChunks(JSON.stringify({ decision: 'update', objective: 'Use simulator only' }))
+      chunks.splice(-1, 0, { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 30, totalTokens: 45 } })
+      return chunks
     } })
     registerAction(ctx, 'inspect_inputs', async () => {
       agent.inject(human('Move the files to simulator.'))
@@ -1189,6 +1212,17 @@ describe('isolated user steering', () => {
     await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
     assert.equal(adapter.adjustments.length, 1)
     assert.equal(ctx.goals.get(agent).objective, 'Use simulator only')
+    const record = await adjustmentRecord(agent)
+    assert.equal(record.messageIds.length, 2)
+    assert.equal(record.goalId, ctx.goals.get(agent).id)
+    assert.equal(record.revision, 1)
+    assert.equal(record.appliedRevision, 2)
+    assert.equal(record.provider, 'mock')
+    assert.equal(record.model, req.model)
+    assert.equal(record.decision, 'update')
+    assert.equal(record.outcome, 'updated')
+    assert.deepEqual(record.usage, { inputTokens: 10, outputTokens: 5, cacheReadTokens: 30, totalTokens: 45 })
+    assert.doesNotMatch(JSON.stringify(record), /simulator|directory|Repair existing|PRIVATE TOOL/)
     assert.match(requestText(adapter.requests[2]), /Use simulator only/)
     const review = adapter.requests.at(-1)
     assert.equal(review.purpose, 'goal-verifier')
@@ -1225,6 +1259,10 @@ describe('isolated user steering', () => {
       gate.resolve(textChunks('{"decision":"update","objective":"stale"}'))
       await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
       assert.equal(ctx.goals.get(agent).objective, 'new scope')
+      const record = await adjustmentRecord(agent)
+      assert.equal(record.goalId, original.id)
+      assert.equal(record.outcome, 'cancelled')
+      assert.equal(record.appliedRevision, undefined)
       assert.doesNotMatch(requestText(adapter.requests.at(-1)), /stale/)
     }
   })
@@ -1245,6 +1283,11 @@ describe('isolated user steering', () => {
       assert.equal(ctx.goals.get(agent).objective, 'unchanged')
       assert.equal(adapter.adjustments.length, 1)
       assert.match(requestText(adapter.requests.at(-1)), /What is the status/)
+      const record = await adjustmentRecord(agent)
+      assert.equal(record.outcome, output === 'bad result' ? 'invalid_output' : 'unchanged')
+      assert.equal(record.decision, output === 'bad result' ? undefined : 'unchanged')
+      assert.equal(record.usage, null)
+      assert.doesNotMatch(JSON.stringify(record), /What is the status|bad result/)
     }
   })
 })

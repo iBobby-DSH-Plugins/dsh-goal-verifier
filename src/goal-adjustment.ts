@@ -1,3 +1,4 @@
+import type { AdjustmentLog, AdjustmentRecord } from './adjustment-log.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import type { Agent, GoalView, HostContext } from './host-contract.js'
 import { resolveVerifierRoute } from './verifier.js'
@@ -10,12 +11,12 @@ declare module '@deepseek-ai/dsh-llm/types' {
 export const GOAL_ADJUSTMENT = __PROMPT_GOAL_ADJUSTMENT__
 
 /** Deliberately accept no transcript, event, tools, session prompt or verifier evidence. */
-export async function adjustedObjective(
+async function requestAdjustment(
   llm: HostContext['llm'], route: NonNullable<ReturnType<typeof resolveVerifierRoute>>,
   currentObjective: string, newUserMessages: readonly string[], maxTokens: number, signal: AbortSignal,
-): Promise<string | undefined> {
+  assembler: BlockAssembler,
+): Promise<void> {
   const text = JSON.stringify({ currentObjective, newUserMessages })
-  const assembler = new BlockAssembler()
   for await (const chunk of llm.stream({
     ...route, purpose: 'goal-adjustment', system: GOAL_ADJUSTMENT,
     messages: [{ role: 'user', content: [{ type: 'text', text }] }],
@@ -25,6 +26,9 @@ export async function adjustedObjective(
     assembler.push(chunk)
   }
   signal.throwIfAborted()
+}
+
+function parseAdjustment(assembler: BlockAssembler): string | undefined {
   if (assembler.finish.kind !== 'stop' || assembler.blocks().some(b => b.type !== 'text' && b.type !== 'reasoning')) {
     throw new Error('Incomplete Goal adjustment')
   }
@@ -34,15 +38,14 @@ export async function adjustedObjective(
   if (result?.decision !== 'update' || typeof result.objective !== 'string' || !result.objective.trim()) {
     throw new Error('Invalid Goal adjustment')
   }
-  const revised = result.objective.trim()
-  return revised === currentObjective.trim() ? undefined : revised
+  return result.objective.trim()
 }
 
 /** Coalesce adjacent human input. A second batch waits for the first edit,
  * then resolves a fresh objective. Manual mutations invalidate the entire queue.
  */
 export class GoalAdjustments {
-  private pending: string[] = []
+  private pending: { id: string; text: string }[] = []
   private controller?: AbortController
   private task?: Promise<void>
   private committing = false
@@ -50,6 +53,7 @@ export class GoalAdjustments {
   constructor(
     private readonly ctx: HostContext, private readonly agent: Agent,
     private readonly current: () => GoalView | undefined, private readonly config: () => VerifierConfig,
+    private readonly log: AdjustmentLog,
   ) {}
 
   invalidate(manualEdit = false): void {
@@ -60,9 +64,9 @@ export class GoalAdjustments {
     this.task = undefined
   }
 
-  enqueue(text: string): void {
+  enqueue(id: string, text: string): void {
     if (!text.trim() || !this.current()) return
-    this.pending.push(text)
+    this.pending.push({ id, text })
     if (this.task) return
     const controller = this.controller = new AbortController()
     this.task = this.ctx.agents.withoutInitiator(async () => {
@@ -72,23 +76,7 @@ export class GoalAdjustments {
           const batch = this.pending.splice(0)
           const goal = this.current()
           if (!goal) return
-          try {
-            const config = this.config()
-            const route = resolveVerifierRoute(this.agent, config)
-            if (!route) throw new Error('No adjustment model configured')
-            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)])
-            const objective = await adjustedObjective(this.ctx.llm, route, goal.objective, batch, config.maxTokens, signal)
-            const latest = this.current()
-            if (!objective || signal.aborted || latest?.id !== goal.id || latest.revision !== goal.revision) continue
-            this.committing = true
-            try {
-              this.ctx.goals.edit(this.agent, { id: goal.id, revision: goal.revision }, { objective })
-            } finally {
-              this.committing = false
-            }
-          } catch {
-            if (!controller.signal.aborted) this.ctx.logger.warn('goal-verifier: adjustment failed, retaining the current objective')
-          }
+          await this.runBatch(goal, batch, controller.signal)
         }
       } finally {
         if (this.controller === controller) {
@@ -97,6 +85,54 @@ export class GoalAdjustments {
         }
       }
     })
+  }
+
+  private async runBatch(goal: GoalView, batch: { id: string; text: string }[], owner: AbortSignal): Promise<void> {
+    const record: AdjustmentRecord = {
+      sessionId: this.agent.session.id, messageIds: batch.map(item => item.id),
+      goalId: goal.id, revision: goal.revision, startedAt: Date.now(), outcome: 'no_model',
+    }
+    const assembler = new BlockAssembler()
+    const signal = AbortSignal.any([owner, AbortSignal.timeout(90_000)])
+    try {
+      const config = this.config()
+      const route = resolveVerifierRoute(this.agent, config)
+      if (!route) throw new Error('No adjustment model configured')
+      record.provider = route.provider
+      record.model = route.model
+      record.outcome = 'request_failed'
+      await requestAdjustment(this.ctx.llm, route, goal.objective, batch.map(item => item.text), config.maxTokens, signal, assembler)
+      if (assembler.finish.kind === 'error' || assembler.finish.kind === 'aborted') throw new Error('Request failed')
+      record.outcome = 'invalid_output'
+      const objective = parseAdjustment(assembler)
+      record.decision = objective === undefined ? 'unchanged' : 'update'
+      const latest = this.current()
+      if (latest?.id !== goal.id || latest.revision !== goal.revision) {
+        record.outcome = 'stale'
+      } else if (objective === undefined) {
+        record.outcome = 'unchanged'
+      } else if (objective === goal.objective.trim()) {
+        record.outcome = 'identical'
+      } else {
+        record.outcome = 'edit_failed'
+        this.committing = true
+        try {
+          const updated = this.ctx.goals.edit(this.agent, { id: goal.id, revision: goal.revision }, { objective })
+          record.appliedRevision = updated.revision
+          record.outcome = 'updated'
+        } finally {
+          this.committing = false
+        }
+      }
+    } catch {
+      if (owner.aborted) record.outcome = 'cancelled'
+      else {
+        if (signal.aborted) record.outcome = 'timeout'
+        this.ctx.logger.warn('goal-verifier: adjustment failed, retaining the current objective')
+      }
+    } finally {
+      this.log.append(record, assembler.usage)
+    }
   }
 
   async settle(signal?: AbortSignal): Promise<void> {

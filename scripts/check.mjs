@@ -54,7 +54,14 @@ try {
       const input = join(candidate, declared)
       assert.ok(existsSync(input), `missing declared input: ${declared}`)
       const paths = statSync(input).isDirectory() ? files(input).map(file => declared + '/' + file) : [declared]
-      for (const path of paths) assert.ok(packedFiles.includes(path), `not packed: ${path}`)
+      for (const path of paths) {
+        // docs/images/.npmignore keeps README screenshots on GitHub only.
+        if (/^docs\/images\/(?:\.npmignore|[^/]+\.webp)$/.test(path)) {
+          assert.ok(!packedFiles.includes(path), `unexpected packed documentation asset: ${path}`)
+        } else {
+          assert.ok(packedFiles.includes(path), `not packed: ${path}`)
+        }
+      }
     }
     for (const file of packedFiles.filter(file => file.endsWith('.md'))) {
       const body = readFileSync(join(unpacked, file), 'utf8')

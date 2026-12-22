@@ -44,6 +44,7 @@ import { createWaitSourcesTracker } from './wait-sources.js'
 import { agentService } from './host-contract.js'
 import { commitHandoff, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
+import { AdjustmentLog } from './adjustment-log.js'
 import { GoalAdjustments } from './goal-adjustment.js'
 import { ObjectiveDelivery, isObjectiveContext } from './objective.js'
 import { createVerificationStore } from './verification-store.js'
@@ -227,6 +228,7 @@ export function installGoalVerifierDriver(
   const resolveVerifierConfig = typeof config === 'function' ? config : () => config
   const states = new Map<Agent, DriverState>()
   const waitSources = createWaitSourcesTracker(ctx)
+  const adjustmentLog = new AdjustmentLog(message => ctx.logger.warn(message), options?.dshHome)
   const verificationStore = createVerificationStore({
     ...options?.dshHome !== undefined ? { home: options.dshHome } : {},
     warn: message => ctx.logger.warn(message),
@@ -242,7 +244,7 @@ export function installGoalVerifierDriver(
       agent,
       objective: new ObjectiveDelivery(),
       summaries: new PendingSummaries(),
-      adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig),
+      adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig, adjustmentLog),
       attempt: undefined,
       competingQueued: false,
       needsCheckpoint: false,
@@ -948,7 +950,7 @@ export function installGoalVerifierDriver(
         }
         case 'user/message': {
           if (event.surfaceOp === 'append' && event.data.source.kind === 'user') {
-            state.adjustments.enqueue(event.data.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n'))
+            state.adjustments.enqueue(event.data.id, event.data.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n'))
           }
           const data = event.data as { id?: MessageId }
           if (state.attempt !== undefined && data.id === state.attempt.messageId) {
@@ -1143,7 +1145,7 @@ export function installGoalVerifierDriver(
         if (state.run !== undefined) waits.push(state.run)
       }
       await Promise.allSettled(waits)
-      await verificationStore.flush()
+      await Promise.all([verificationStore.flush(), adjustmentLog.flush()])
       states.clear()
       statusSubscribers.clear()
       lastPublished.clear()
@@ -1170,7 +1172,7 @@ export function installGoalVerifierDriver(
       }
     },
     async flushStore(sessionId?: string): Promise<void> {
-      await verificationStore.flush(sessionId)
+      await Promise.all([verificationStore.flush(sessionId), adjustmentLog.flush(sessionId)])
     },
   }
 }

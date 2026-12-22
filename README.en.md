@@ -26,6 +26,10 @@ Try the command below. Use `/goal pause` to pause, `/goal resume` to resume and 
 
 Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Settings → Models. With dsh-codex, disable native compaction or choose a compaction model that returns text.
 
+## Goal adjustment logs
+
+Each finished adjustment batch appends one JSONL record per request under `$DSH_HOME/plugin/data/goal-verifier/adjustments/`, grouped by session. Use `messageIds` to match messages to the start time, duration in milliseconds, model, goal revision and token usage. Compare the model's `decision` with the actual `outcome`. An explicit `unchanged` differs from `invalid_output`, `timeout` or `request_failed`. Successful edits include `appliedRevision`. Missing `usage` is recorded as `null`. Logs omit message bodies, objectives and model replies.
+
 ## Compared with native Goal
 
 | Behavior | Goal Runner | Native DSH 0.3.0-rc.2 |

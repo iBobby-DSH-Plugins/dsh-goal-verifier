@@ -26,6 +26,10 @@ https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier.git
 
 校验会额外调用模型，默认跟随会话模型。可在「设置 → 模型 → 目标检验模型」单独指定。使用 dsh-codex 时请关闭原生压缩，或另选能返回文本摘要的压缩模型。
 
+## 目标调整日志
+
+每批用户消息触发的目标调整请求结束后，插件在 `$DSH_HOME/plugin/data/goal-verifier/adjustments/` 下按会话追加一行 JSONL。用 `messageIds` 关联原消息，查看请求开始时间、耗时（毫秒）、模型、目标版本和 Token 用量。模型判定见 `decision`，实际结果见 `outcome`。例如 `unchanged` 表示模型明确保留目标，`invalid_output`、`timeout` 和 `request_failed` 表示未获得有效判定。成功修改后记录 `appliedRevision`。未返回用量时 `usage` 为 `null`。日志不包含消息正文、目标原文或模型回复。
+
 ## 与 DSH 原生 Goal 对比
 
 | 行为 | 本插件 | DSH 原生 0.3.0-rc.2 |
