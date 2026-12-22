@@ -4,7 +4,7 @@
 
 Extends Goal mode in DeepSeek Harness (DSH). The main agent works toward the objective. An independent verifier checks the result and writes the prompt for the next round when work remains.
 
-Verified with DSH 0.3.0-rc.2 through source review and automated checks. Desktop testing is pending.
+Verified with DSH 0.3.0-rc.4 through source review and automated checks. Desktop testing is pending.
 Requires Node.js `^22.19.0 || >=24.0.0`.
 
 ## Install and use
