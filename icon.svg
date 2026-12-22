@@ -1,5 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <circle cx="12" cy="12" r="9" />
-  <circle cx="12" cy="12" r="5" />
-  <path d="M9.75 12.25 11.25 13.75 14.5 10.25" />
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="tile" x2=".65" y2="1">
+      <stop stop-color="#ff727f"/>
+      <stop offset="1" stop-color="#b62169"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="34" height="34" rx="9" fill="url(#tile)"/>
+  <g fill="none" stroke="white" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M27.6 15A10 10 0 1 1 21 8.4M23 18a5 5 0 1 1-5-5M18 18L28 8M24 8h4v4"/><circle cx="18" cy="18" r="1.7" fill="white" stroke="none"/>
+  </g>
 </svg>

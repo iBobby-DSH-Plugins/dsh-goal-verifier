@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Goal Verifier",
-    "description": "Replaces automatic goal continuation with a three-state post-turn verifier (complete / blocked / continue): hides update_goal while keeping create_goal and get_goal, defers while subagents, background jobs, or active session schedules can wake the agent, and displays a waiting badge with hover details on the Goal bar."
+    "title": "Goal Runner",
+    "description": "Keep working toward a goal, verify completion independently and adjust to user messages."
   }
 }
