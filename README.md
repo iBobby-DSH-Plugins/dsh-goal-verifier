@@ -26,7 +26,9 @@ Verifier suggestions give the assistant a starting point. The assistant should c
 
 With DSH Basic automatic compaction enabled, a stopping Goal turn checks pressure at 85% of the routed model's effective threshold. The driver tries host tool-result pruning first. Below normal pressure it requests at most one early summary, preserving the system prompt, paired tool calls and results, the last response and the configured recent tail. It skips early summarization if the eligible history excluding an existing checkpoint is smaller than the 15% reserve. Native step checks and overflow recovery stay enabled. Large steps can still trigger mid-turn compaction.
 
-Summary state is historical. The next admitted step restores any missing objective with the live round count. A summary alone never requests another turn or replaces the verifier's original evidence.
+On Desktop the driver resolves the compaction engine and tool-result pruner from the agent's own preset. During an active Goal, early summaries, native pressure checks and overflow recovery use a [Goal checkpoint instruction](prompts/goal-checkpoint.md) in place of DSH Basic's trailing summary request. The conversation prefix, tool definitions and routing stay intact. Explicit `/compact`, ordinary chat, Plan Mode and subagents retain their usual summary instructions.
+
+Summary state is historical. The checkpoint preserves user constraints, evidence, pending work and failed attempts without carrying forward a duty to report at each milestone. The next admitted step restores any missing objective with the live round count. A summary alone never requests another turn or replaces the verifier's original evidence.
 
 For external operations without completion notifications, the main model is instructed to keep the turn open, use available foreground tools to wait between status checks, and follow the operation to its outcome. This depends on model behavior and access to a status tool. If the model ends prematurely, the verifier can request immediate continuation. It never schedules a delayed round.
 

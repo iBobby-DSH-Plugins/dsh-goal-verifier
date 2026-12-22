@@ -21,6 +21,7 @@ import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import * as goalVerifier from '../lib/index.js'
+import { GOAL_CHECKPOINT, useGoalCheckpoint } from '../lib/goal-compaction.js'
 
 // Direct node --test runs must neither load nor write the Desktop profile.
 const previousHome = process.env.DSH_HOME
@@ -106,10 +107,11 @@ async function createRealHarness(adapterHandler, extra = {}) {
   if (extra.subagents) ctx.provide('subagents', extra.subagents)
 
   const adapter = new ScriptedAdapter(adapterHandler)
+  const scope = extra.isolatedCompression ? ctx.isolate('compaction').isolate('toolResultPruner') : ctx
   if (extra.compression) {
     adapter.resolveModel = async (provider, id) => ({provider,id,name:id,context:{contextWindow: 18000}})
     await ctx.plugin(TokenMeter)
-    await ctx.plugin(Compaction, { thresholdRatio: 0.65, headroomTokens: 1000, retainTokens: 0, ...extra.compression })
+    await scope.plugin(Compaction, { thresholdRatio: 0.65, headroomTokens: 1000, retainTokens: 0, ...extra.compression })
   }
   ctx.llm.registerAdapter(['mock'], adapter)
   ctx.on('session/flush', () => {})
@@ -119,7 +121,11 @@ async function createRealHarness(adapterHandler, extra = {}) {
 
   await ctx.plugin(goalVerifier)
   const agent = await ctx.agentLoop.create('session-e2e-' + Math.random().toString(16).slice(2, 10), { provider: 'mock', model: 'mock-m' })
-  return { ctx, adapter, agent, routes, driverHandle }
+  // Desktop resolves the isolated group through the live agent's preset.
+  if (extra.isolatedCompression) ctx.provide('agentPresets', {
+    serviceFor: (owner, name) => owner === agent ? scope.get(name) : undefined,
+  })
+  return { ctx, adapter, agent, routes, driverHandle, scope }
 }
 
 async function fetchStatus(routes, sessionId) {
@@ -889,6 +895,80 @@ describe('clearing goals in a shared conversation', () => {
 })
 
 describe('goal turn-end context pressure', () => {
+  it('keeps custom summarizers and durable user messages intact', () => {
+    for (const message of [
+      { role: 'user', content: [{ type: 'text', text: 'My custom summary instructions' }] },
+      createUserMessage({ source: { kind: 'user' }, content: [
+        { type: 'text', text: 'You are performing a CONTEXT CHECKPOINT COMPACTION. Quoted text' },
+      ] }),
+    ]) {
+      const messages = [message]
+      const request = { messages }
+      useGoalCheckpoint(request)
+      assert.equal(request.messages, messages)
+    }
+  })
+
+  it('applies the Goal checkpoint to native mid-turn pressure only while the goal is active', async () => {
+    let step = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose === 'compaction') return textChunks('saved evidence')
+      if (opts.purpose === 'goal-verifier') return verified()
+      return ++step % 3 ? toolCallChunks('large-' + step, 'large_result', {}) : textChunks('checked')
+    }, { compression: {} })
+    // A pressure-triggering pair must leave a small enough protected tool tail.
+    registerAction(ctx, 'large_result', async () =>
+      'data'.repeat(7000 - (step % 3 === 1 ? ctx.tokenMeter.measure(agent.session).totalTokens : 0)))
+    ctx.goals.create(agent, { objective: 'inspect the state' })
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary chat' }] }))
+    await agent.whenIdle()
+    assert.deepEqual(adapter.requests.map(r => r.purpose ?? 'work'),
+      ['work', 'work', 'compaction', 'work', 'goal-verifier', 'work', 'work', 'compaction', 'work'])
+    const first = adapter.requests[2]
+    assert.equal(first.messages.at(-1).content[0].text, GOAL_CHECKPOINT)
+    assert.deepEqual(first.tools, adapter.requests[0].tools)
+    assert.deepEqual(first.messages.slice(0, adapter.requests[0].messages.length), adapter.requests[0].messages)
+    assert.match(adapter.requests[7].messages.at(-1).content[0].text, /CONTEXT CHECKPOINT COMPACTION/)
+    assert.ok(!requestText({ messages: agent.session.deriveMessages() }).includes(GOAL_CHECKPOINT))
+  })
+
+  it('uses the same checkpoint instruction on provider overflow and retries the work', async () => {
+    let step = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose === 'compaction') return textChunks('overflow checkpoint')
+      if (opts.purpose === 'goal-verifier') return verified()
+      if (++step === 1) return toolCallChunks('result', 'read_state', {})
+      if (step === 2) return [{ type: 'finish', reason: { kind: 'error',
+        failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'provider rejected context' } } }]
+      return textChunks('verified after recovery')
+    }, { compression: {} })
+    registerAction(ctx, 'read_state', async () => 'state')
+    ctx.goals.create(agent, { objective: 'recover and inspect ' + 'details '.repeat(500) })
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.deepEqual(adapter.requests.map(r => r.purpose ?? 'work'),
+      ['work', 'work', 'compaction', 'work', 'goal-verifier'])
+    assert.equal(adapter.requests[2].messages.at(-1).content[0].text, GOAL_CHECKPOINT)
+    assert.match(requestText(adapter.requests[3]), /overflow checkpoint/)
+  })
+
+  it('keeps manual compaction on the host prompt even during an armed goal', async () => {
+    const items = []
+    const { ctx, agent, adapter, routes } = await createRealHarness(opts =>
+      textChunks(opts.purpose === 'compaction' ? 'manual checkpoint' : 'monitoring'),
+    { compression: {}, schedule: { list: async () => ({ items, total: items.length }) } })
+    items.push({ id: 'monitor', title: 'monitor', status: 'active', scheduledAt: '2026-12-11T19:00:00Z',
+      scheduledAtLocal: '2026-12-11 13:00:00', target: { kind: 'session', sessionId: agent.session.id } })
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'history '.repeat(500) }] }))
+    await agent.whenIdle()
+    ctx.goals.create(agent, { objective: 'monitor the scheduled task' })
+    await waitFor(async () => (await fetchStatus(routes, agent.session.id)).body.phase === 'waiting')
+    assert.equal(ctx.goals.get(agent).activation, 'armed')
+    await ctx.compaction.compactNow(agent, new AbortController().signal)
+    const summary = adapter.requests.find(r => r.purpose === 'compaction')
+    assert.match(summary.messages.at(-1).content[0].text, /CONTEXT CHECKPOINT COMPACTION/)
+  })
+
   it('scales the effective routed threshold after output and headroom reservations', async () => {
     const { goalBudgets } = await import('../lib/goal-compaction.js')
     const config = { thresholdRatio: 0.8, headroomTokens: 1000, retainTokens: 10,
@@ -900,9 +980,9 @@ describe('goal turn-end context pressure', () => {
       { threshold: 16000, early: 13600, retain: 10 })
   })
 
-  it('summarizes once before continuation below normal pressure and preserves a recent tool pair', async () => {
+  it('uses isolated preset compaction and pruning before continuation and preserves a recent tool pair', async () => {
     let step = 0, reviews = 0, pressure, prunes = 0
-    const { ctx, agent, adapter } = await createRealHarness(opts => {
+    const { ctx, agent, adapter, scope } = await createRealHarness(opts => {
       if (opts.purpose === 'compaction') return textChunks('Historical Round: 4/256')
       if (opts.purpose === 'goal-verifier') return ++reviews === 1 ? resumeWork() : verified()
       if (++step === 1) return toolCallChunks('old', 'read_history', {})
@@ -914,11 +994,13 @@ describe('goal turn-end context pressure', () => {
         return textChunks('diagnosed ' + 'data'.repeat(padding))
       }
       return textChunks('verified')
-    }, { compression: { retainTokens: 4000 } })
-    ctx.provide('toolResultPruner', { pruneSession(session) {
+    }, { compression: { retainTokens: 4000 }, isolatedCompression: true })
+    assert.equal(ctx.get('compaction'), undefined)
+    scope.provide('toolResultPruner', { pruneSession(session) {
       prunes++
       pressure = ctx.tokenMeter.measure(session).totalTokens
     } })
+    assert.equal(ctx.get('toolResultPruner'), undefined)
     registerAction(ctx, 'read_history', async () => 'old-result '.repeat(1100))
     registerAction(ctx, 'read_recent', async () => 'new-result '.repeat(1400))
     ctx.goals.create(agent, { objective: 'repair the active issue', maxGoalRounds: 8 })
@@ -935,7 +1017,11 @@ describe('goal turn-end context pressure', () => {
     assert.match(next, /new-result/)
     assert.doesNotMatch(next, /old-result/)
     assert.match(next, /diagnosed/)
-    assert.equal(ctx.compaction.config.thresholdRatio, 0.65)
+    assert.equal(scope.compaction.config.thresholdRatio, 0.65)
+    assert.equal(adapter.requests[3].messages.at(-1).content[0].text, GOAL_CHECKPOINT)
+    assert.doesNotMatch(requestText(adapter.requests[3]), /CONTEXT CHECKPOINT COMPACTION/)
+    const events = agent.session.snapshotEvents()
+    assert.ok(events.findIndex(e => e.type === 'compaction/end') < events.findIndex(e => e.type === 'turn/end'))
     assert.doesNotMatch(requestText(adapter.requests.at(-1)), /Historical Round/)
   })
 
@@ -954,6 +1040,7 @@ describe('goal turn-end context pressure', () => {
     ctx.goals.create(agent, { objective: 'retain exact objective' })
     await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
     assert.deepEqual(sequence, ['work', 'work', 'compaction', 'goal-verifier', 'work', 'goal-verifier'])
+    assert.equal(adapter.requests[2].messages.at(-1).content[0].text, GOAL_CHECKPOINT)
     const events = agent.session.snapshotEvents()
     assert.ok(events.findIndex(e => e.type === 'compaction/end') < events.findIndex(e => e.type === 'turn/end'))
     assert.equal(events.filter(e => e.type === 'user/message' && e.data.source.kind === 'goal-objective').length, 2)

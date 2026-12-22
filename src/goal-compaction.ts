@@ -1,7 +1,20 @@
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import type { ResolvedConfig } from '@deepseek-ai/dsh-compaction-basic'
 import type { EpochHeader } from '@deepseek-ai/dsh-session'
-import type { Agent, HostContext, OptionalHostServices } from './host-contract.js'
+import { agentService } from './host-contract.js'
+import type { Agent, GenerateOptions, HostContext, OptionalHostServices } from './host-contract.js'
+
+export const GOAL_CHECKPOINT = __PROMPT_GOAL_CHECKPOINT__
+
+/** DSH Basic appends its one-shot instruction after the cacheable prefix.
+ * Never replace historical user content or another summarizer's directive. */
+export function useGoalCheckpoint(request: GenerateOptions): void {
+  const last = request.messages.at(-1)
+  if (last?.role !== 'user' || 'source' in last || last.content.length !== 1) return
+  const block = last.content[0]
+  if (block?.type !== 'text' || !block.text.startsWith('You are performing a CONTEXT CHECKPOINT COMPACTION.')) return
+  request.messages = [...request.messages.slice(0, -1), { role: 'user', content: [{ type: 'text', text: GOAL_CHECKPOINT }] }]
+}
 
 // Leave room for the next round without changing the shared engine's settings.
 const TURN_END_RATIO = 0.85
@@ -43,7 +56,7 @@ export async function compactGoalTurn(ctx: HostContext, engine: OptionalHostServ
     if (await normal() || retain >= early || !stillStopping()) return
     measurement = meter.measure(session, header)
   } else if (measurement.totalTokens >= early) {
-    const pruner = ctx.get('toolResultPruner')
+    const pruner = agentService(ctx, agent, 'toolResultPruner')
     if (pruner) {
       pruner.pruneSession(session)
       measurement = meter.measure(session, header)

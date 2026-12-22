@@ -21,7 +21,8 @@ import type {
   GoalRef,
   GoalView,
   HostContext,
-  PlanModeServiceLike,
+  GenerateOptions,
+  StreamChunk,
   PreStepDecision,
   Session,
   SessionEvent,
@@ -37,7 +38,8 @@ import type {
   VerifierVerdict,
 } from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
-import { compactGoalTurn } from './goal-compaction.js'
+import { agentService } from './host-contract.js'
+import { compactGoalTurn, useGoalCheckpoint } from './goal-compaction.js'
 import { ObjectiveDelivery, isObjectiveContext } from './objective.js'
 import { createVerificationStore } from './verification-store.js'
 import { GOAL_EXECUTION, renderGoalContinuationPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
@@ -64,7 +66,7 @@ interface DriverState {
   readonly agent: Agent
   readonly objective: ObjectiveDelivery
   automaticTurnGoal?: GoalRef['id']
-  compactionOpen?: boolean
+  compactionOpen?: 'manual' | 'automatic'
   stopCheck?: number
   pendingTool?: SessionEvent<'tool/call'>
   quickRepeat?: {
@@ -115,11 +117,7 @@ function renderThrown(value: unknown): string {
 /** Read Plan Mode state across preset-isolated or root planMode services. */
 function isPlanModeActive(ctx: HostContext, agent: Agent): boolean {
   try {
-    const presets = ctx.get('agentPresets')
-    const scoped = presets?.serviceFor?.<PlanModeServiceLike>(agent, 'planMode')
-    const agentDirect = (agent.ctx as unknown as { get?: (name: string) => unknown }).get?.('planMode') as PlanModeServiceLike | undefined
-    const root = ctx.get('planMode')
-    const service = scoped ?? agentDirect ?? root
+    const service = agentService(ctx, agent, 'planMode')
     const plan = service?.get(agent)
     return (plan?.pending ?? plan?.active) === true
   } catch {
@@ -883,9 +881,9 @@ export function installGoalVerifierDriver(
       if (event.type !== 'plan/mode') {
         const round = event.type === 'user/message' && event.data.source.kind === 'goal'
         state.objective.observe(event, session, round ? currentGoal(state)?.maxGoalRounds : undefined)
-        if (event.type === 'compaction/start') state.compactionOpen = true
+        if (event.type === 'compaction/start') state.compactionOpen = event.data.turn === null ? 'manual' : 'automatic'
         if (event.type === 'compaction/end') {
-          state.compactionOpen = false
+          state.compactionOpen = undefined
           // Idle maintenance never emits a running → idle edge. Resume only
           // a pending goal mutation after its checkpoint has finished.
           if (event.data.turn === null && state.needsCheckpoint) {
@@ -966,6 +964,17 @@ export function installGoalVerifierDriver(
         && source.round === goal.roundsStarted + 1
     }
 
+    // Native pressure, overflow recovery and early Goal compaction share the
+    // same session transaction. Leave explicit /compact and other calls alone.
+    ctx.on('llm/stream', (request: GenerateOptions, next: () => AsyncIterable<StreamChunk>) => {
+      if (request.purpose === 'compaction' && request.sessionId) {
+        const agent = ctx.agents.get(request.sessionId)
+        const state = agent && states.get(agent)
+        if (state?.compactionOpen === 'automatic' && activeObjective(state)) useGoalCheckpoint(request)
+      }
+      return next()
+    })
+
     // The tool batch is settled here and the turn is still open. A pending
     // objective takes precedence over compaction and post-turn verification.
     ctx.on('agent/turn-stopping', async ({ agent, signal }: { agent: Agent; signal: AbortSignal }) => {
@@ -982,10 +991,10 @@ export function installGoalVerifierDriver(
         return false
       }
       if (!readyToStop(true) || state.stopCheck === agent.session.seq) return
-      const engine = ctx.get('compaction')
-      if (engine?.config?.auto !== true) return
-      state.stopCheck = agent.session.seq
       try {
+        const engine = agentService(ctx, agent, 'compaction')
+        if (engine?.config?.auto !== true) return
+        state.stopCheck = agent.session.seq
         await compactGoalTurn(ctx, engine, agent, signal, readyToStop)
       } catch (error) {
         signal.throwIfAborted()

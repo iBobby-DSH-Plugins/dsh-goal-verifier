@@ -6,6 +6,7 @@ import test from 'node:test'
 import { promptDefines, reflow } from '../scripts/prompt-markdown.mjs'
 import { ACTIVE_PRESET_HEADER, GOALS, loadGoalTexts } from '../lib/presets.js'
 import { VERIFIER_SYSTEM_PROMPT } from '../lib/verifier-context.js'
+import { GOAL_CHECKPOINT } from '../lib/goal-compaction.js'
 import { GOAL_CONTINUATION_RESUME, GOAL_EXECUTION } from '../lib/verifier.js'
 import { GOAL_EXECUTION_REPLACEMENT, GOAL_REPEATED_OBSERVATION } from '../lib/driver.js'
 import { GOAL_OBJECTIVE_CURRENT, GOAL_OBJECTIVE_TRUST, GOAL_OBJECTIVE_UPDATED } from '../lib/objective.js'
@@ -65,6 +66,7 @@ test('compiled runtime prompts match their markdown sources for every static ins
   const expected = {
     'active-preset-header': ACTIVE_PRESET_HEADER,
     'verifier-system': VERIFIER_SYSTEM_PROMPT,
+    'goal-checkpoint': GOAL_CHECKPOINT,
     'goal-execution': GOAL_EXECUTION,
     'goal-execution-replacement': GOAL_EXECUTION_REPLACEMENT,
     'goal-continuation-resume': GOAL_CONTINUATION_RESUME,

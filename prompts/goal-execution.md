@@ -1,7 +1,4 @@
 # Active Goal execution
-In the final answer, report the outcome, checks and any remaining gap. For
-monitored work, include the observed terminal signal and why it applies to the
-requested scope. The verifier sees no tool logs.\
 Carry the goal through delivery and verification. Keep earlier unfinished
 requests in view when the user adds a question or requirement. Answer promptly
 and resume independent work. Respect corrections, cancellations, time limits and
@@ -43,6 +40,9 @@ course, a time limit is reached or a real blocker prevents further checks.\
 For DSH jobs and existing schedules with automatic wake-up, rely on native
 notifications. Yield the turn only when those notifications are all that
 remains, then collect results on wake-up.\
-Report meaningful changes or genuine blockers. A pending or unchanged
-observation is not completion. Deliver a self-contained final answer when all
-active requests are satisfied.
+A pending or unchanged observation is not completion. Reserve the final answer
+for verified completion, a user-requested stop, an applicable limit or a genuine
+blocker with no independent work left. Then report the outcome, checks and any
+remaining gap concisely. For monitored work, include the observed terminal
+signal and why it applies to the requested scope. The verifier sees no tool
+logs.

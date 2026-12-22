@@ -15,6 +15,7 @@ await build({
     'src/errors.ts',
     'src/driver.ts',
     'src/goal-compaction.ts',
+    'src/host-contract.ts',
     'src/objective.ts',
     'src/verifier.ts',
     'src/verifier-context.ts',

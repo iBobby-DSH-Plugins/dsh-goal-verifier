@@ -191,3 +191,13 @@ export interface HostContext {
   on(name: string, listener: (...args: any[]) => any): () => void
   effect(callback: () => (() => void) | Generator<() => Promise<void> | void, void, unknown>, label?: string): () => void
 }
+
+/** Desktop mounts these services inside the agent's retained preset.
+ * Other compositions may provide them directly or on the host. */
+export function agentService<K extends 'planMode' | 'compaction' | 'toolResultPruner'>(
+  ctx: HostContext, agent: Agent, name: K,
+): OptionalHostServices[K] | undefined {
+  return ctx.get('agentPresets')?.serviceFor?.<OptionalHostServices[K]>(agent, name)
+    ?? (agent.ctx.get?.(name) as OptionalHostServices[K] | undefined)
+    ?? ctx.get(name)
+}

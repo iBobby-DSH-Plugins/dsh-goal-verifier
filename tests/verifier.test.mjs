@@ -59,6 +59,7 @@ describe('verifier parsing and prompt rendering', () => {
     assert.match(prompt, /resume monitoring immediately/)
     assert.match(prompt, /unresolved outcome and suggest a concrete starting action/)
     assert.match(prompt, /Do not define a stopping point/)
+    assert.match(prompt, /Skip routine instructions to reread files/)
     const verdict = { decision: 'continue', reason: 'remote build pending', nextAction: 'check build' }
     assert.deepEqual(parseVerifierOutput(JSON.stringify({ ...verdict, waitSeconds: 3600 })), verdict)
   })
