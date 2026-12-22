@@ -36,7 +36,6 @@ export class ObjectiveDelivery {
   private initialized = false
   private delivered?: ObjectiveSource
   private retained = false
-  private maxRounds?: number
   private seq?: number
 
   /** Restore once on the first active step of an existing or resumed session. */
@@ -50,14 +49,11 @@ export class ObjectiveDelivery {
       if (source.kind === 'goal-objective') {
         this.delivered = source
         this.retained = true
-        this.maxRounds = source.maxRounds
-      } else if (source.kind === 'goal-limit' && this.delivered?.goalId === source.goalId) {
-        this.maxRounds = source.maxRounds
       }
     }
   }
 
-  observe(event: SessionEvent, session: Session, roundLimit?: number): void {
+  observe(event: SessionEvent, session: Session): void {
     if (event.type === 'user/message' && event.surfaceOp === 'append') {
       const source = event.data.source
       if (source.kind === 'goal-objective') {
@@ -65,12 +61,6 @@ export class ObjectiveDelivery {
         this.delivered = source
         this.seq = event.seq
         this.retained = true
-        this.maxRounds = source.maxRounds
-      } else if (source.kind === 'goal-limit') {
-        this.maxRounds = source.maxRounds
-      } else if (source.kind === 'goal') {
-        // The round message already carries the latest cap.
-        this.maxRounds = roundLimit
       }
     }
     if (!this.retained || !event.surfaceOp || event.surfaceOp === 'append') return
@@ -89,7 +79,7 @@ export class ObjectiveDelivery {
     return this.delivered?.goalId !== goal.id || this.delivered.digest !== digest(goal.objective)
   }
 
-  propose(session: Session, goal: GoalView, hasRound: boolean): UserMessage | undefined {
+  propose(session: Session, goal: GoalView): UserMessage | undefined {
     const changed = this.changed(session, goal)
     if (!this.retained || changed) {
       const replacing = this.delivered?.goalId === goal.id && changed
@@ -100,19 +90,12 @@ export class ObjectiveDelivery {
         '<untrusted_objective>',
         escapeGoalPromptText(goal.objective),
         '</untrusted_objective>',
-        ...hasRound ? [] : [`Round: ${goal.roundsStarted}/${goal.maxGoalRounds}`],
         '</goal_objective>',
       ].join('\n')
       return createUserMessage({
         content: [{ type: 'text', text }],
         source: { kind: 'goal-objective', form: 'instructions', goalId: goal.id,
           revision: goal.revision, digest: digest(goal.objective), maxRounds: goal.maxGoalRounds },
-      })
-    }
-    if (!hasRound && this.maxRounds !== undefined && this.maxRounds !== goal.maxGoalRounds) {
-      return createUserMessage({
-        content: [{ type: 'text', text: `Goal round limit updated. Round: ${goal.roundsStarted}/${goal.maxGoalRounds}` }],
-        source: { kind: 'goal-limit', goalId: goal.id, maxRounds: goal.maxGoalRounds },
       })
     }
     return undefined

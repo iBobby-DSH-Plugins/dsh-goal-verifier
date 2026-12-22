@@ -39,7 +39,9 @@ import type {
 } from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
 import { agentService } from './host-contract.js'
-import { compactGoalTurn, useGoalCheckpoint } from './goal-compaction.js'
+import { commitHandoff, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
+import type { Handoff } from './goal-compaction.js'
+import { GoalAdjustments } from './goal-adjustment.js'
 import { ObjectiveDelivery, isObjectiveContext } from './objective.js'
 import { createVerificationStore } from './verification-store.js'
 import { GOAL_EXECUTION, renderGoalContinuationPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
@@ -55,6 +57,7 @@ interface RoundIdentity {
 }
 
 interface RoundAttempt extends RoundIdentity {
+  readonly handoff?: Handoff
   readonly messageId: MessageId
   readonly content: ContentBlock[]
   phase: 'queued' | 'claimed' | 'admitted'
@@ -67,7 +70,8 @@ interface DriverState {
   readonly objective: ObjectiveDelivery
   automaticTurnGoal?: GoalRef['id']
   compactionOpen?: 'manual' | 'automatic'
-  stopCheck?: number
+  readonly summaries: PendingSummaries
+  readonly adjustments: GoalAdjustments
   pendingTool?: SessionEvent<'tool/call'>
   quickRepeat?: {
     call: SessionEvent<'tool/call'>
@@ -89,7 +93,7 @@ interface DriverState {
   /** Published live status phase for the Goal bar UI. */
   statusPhase: GoalVerifierPhase
   /** Only compare adjacent automatic turns without tools or intervening user input. */
-  lastIdleReply?: { turn: number; text: string; reason: string; nextAction: string }
+  lastIdleReply?: { turn: number; text: string; reason: string; continuationPrompt: string }
 }
 
 function isGoalRoundSource(source: MessageSource): source is GoalMessageSource {
@@ -183,9 +187,9 @@ function repeatedIdleReply(state: DriverState, turn: number, verdict: VerifierVe
     }
   }
   if (!automatic || !text) return false
-  state.lastIdleReply = { turn, text, reason: verdict.reason, nextAction: verdict.nextAction }
+  state.lastIdleReply = { turn, text, reason: verdict.reason, continuationPrompt: verdict.continuationPrompt }
   return previous?.turn === turn - 1 && previous.text === text
-    && previous.reason === verdict.reason && previous.nextAction === verdict.nextAction
+    && previous.reason === verdict.reason && previous.continuationPrompt === verdict.continuationPrompt
 }
 
 /** Snapshot equality ignoring updatedAt timestamp so SSE avoids redundant pushes. */
@@ -234,6 +238,8 @@ export function installGoalVerifierDriver(
     const state: DriverState = {
       agent,
       objective: new ObjectiveDelivery(),
+      summaries: new PendingSummaries(),
+      adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig),
       attempt: undefined,
       competingQueued: false,
       needsCheckpoint: false,
@@ -277,7 +283,7 @@ export function installGoalVerifierDriver(
   }
 
   function buildSnapshot(sessionId: string, itemsOverride?: WakeupItem[]): GoalVerifierStatusSnapshot {
-    const verifications = verificationStore.list(sessionId)
+    const verifications = verificationStore.list(sessionId).map(({ workSummaries, ...publicRecord }) => publicRecord)
     const agent = ctx.agents.get(sessionId as SessionId)
     if (agent === undefined) {
       return {
@@ -388,7 +394,6 @@ export function installGoalVerifierDriver(
       readonly provider?: string
       readonly model?: string
       readonly reason?: string
-      readonly nextAction?: string
     },
   ): void {
     const active = state.activeVerification
@@ -401,7 +406,6 @@ export function installGoalVerifierDriver(
       ...patch.provider ? { provider: patch.provider } : {},
       ...patch.model ? { model: patch.model } : {},
       ...patch.reason ? { reason: patch.reason } : {},
-      ...patch.outcome === 'incomplete' && patch.nextAction ? { nextAction: patch.nextAction } : {},
       finishedAt,
     }
     verificationStore.upsert(state.agent.session.id, settled, true)
@@ -423,6 +427,8 @@ export function installGoalVerifierDriver(
   }
 
   function disarm(state: DriverState): void {
+    state.adjustments.invalidate()
+    state.summaries.clear()
     abortVerification(state)
     try {
       const goal = currentGoal(state)
@@ -446,7 +452,7 @@ export function installGoalVerifierDriver(
   function queueContinuationRound(
     state: DriverState,
     goal: GoalView,
-    verdict?: { readonly reason: string; readonly nextAction: string },
+    handoff?: Handoff,
   ): void {
     const { agent } = state
     if (goal.roundsStarted >= goal.maxGoalRounds) {
@@ -458,7 +464,7 @@ export function installGoalVerifierDriver(
       return
     }
     const round = goal.roundsStarted + 1
-    const content = renderGoalContinuationPrompt(goal, round, verdict)
+    const content = renderGoalContinuationPrompt(goal, round)
     const message = createUserMessage({
       content,
       source: { kind: 'goal', goalId: goal.id, revision: goal.revision, round },
@@ -469,6 +475,7 @@ export function installGoalVerifierDriver(
       round,
       messageId: message.id,
       content,
+      handoff,
       phase: 'queued',
       cancelled: false,
       stale: false,
@@ -518,6 +525,8 @@ export function installGoalVerifierDriver(
       return
     }
 
+    await state.adjustments.settle()
+    if (!readyAfterCheckpoint(state)) return
     const goal = currentGoal(state)
     if (!drivable(goal)) {
       setDriverStatus(state, 'idle', [])
@@ -571,7 +580,15 @@ export function installGoalVerifierDriver(
       })
       outcome = await Promise.race([
         cancelled,
-        runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id)),
+        (async () => {
+          const workSummaries = await state.summaries.collect()
+          if (!workSummaries.length) throw new Error('No completed Goal work to verify')
+          if (signal.aborted || state.activeVerification?.id !== activeRecord.id) return
+          const record = { ...activeRecord, workSummaries }
+          state.activeVerification = record
+          verificationStore.upsert(agent.session.id, record, false)
+          return runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id))
+        })(),
       ])
     } catch (error: unknown) {
       settleVerificationRecord(state, activeRecord.id, {
@@ -633,6 +650,7 @@ export function installGoalVerifierDriver(
       return
     }
 
+    state.summaries.clear()
     const { verdict } = outcome
     if (verdict.decision === 'complete') {
       ctx.logger.info(`goal-verifier: marking goal "${latest.id}" complete (${verdict.reason})`)
@@ -670,12 +688,12 @@ export function installGoalVerifierDriver(
         model: outcome.model,
         reason: `Goal reached its configured limit of ${latest.maxGoalRounds} rounds. ${verdict.reason}`,
       })
-      queueContinuationRound(state, latest, verdict)
+      queueContinuationRound(state, latest)
       return
     }
 
     if (repeatedIdleReply(state, activeRecord.turn, verdict)) {
-      const message = `Two automatic rounds repeated the same reply and next action without using tools. ${verdict.reason}`
+      const message = `Two automatic rounds repeated the same reply and handoff without using tools. ${verdict.reason}`
       settleVerificationRecord(state, activeRecord.id, { outcome: 'blocked', reason: message })
       ctx.goals.block(agent, goalRef(latest), { code: 'verifier-no-progress', message })
       setDriverStatus(state, 'idle')
@@ -687,9 +705,10 @@ export function installGoalVerifierDriver(
       provider: outcome.provider,
       model: outcome.model,
       reason: verdict.reason,
-      nextAction: verdict.nextAction,
     })
-    queueContinuationRound(state, latest, verdict)
+    queueContinuationRound(state, latest, {
+      provider: outcome.provider, model: outcome.model, continuationPrompt: verdict.continuationPrompt,
+    })
   }
 
   function requestDrive(state: DriverState): void {
@@ -778,6 +797,8 @@ export function installGoalVerifierDriver(
 
     ctx.on('agent/disposed', ({ agent }: { agent: Agent }) => {
       const state = states.get(agent)
+      state?.adjustments.invalidate()
+      state?.summaries.clear()
       if (state !== undefined) abortVerification(state)
       states.delete(agent)
       publishStatus(agent.session.id)
@@ -823,6 +844,8 @@ export function installGoalVerifierDriver(
       const state = stateFor(agent)
       state.needsCheckpoint = true
       state.lastIdleReply = undefined
+      state.adjustments.invalidate(change.operation === 'edit')
+      if (change.operation !== 'edit' || agent.status === 'idle') state.summaries.clear()
       abortVerification(state)
       // An admitted attempt may outlive its turn while user follow-ups drain.
       // Cancel only the automatic turn still owned by this cleared goal.
@@ -843,7 +866,11 @@ export function installGoalVerifierDriver(
     ctx.on('goal/activation-changed', ({ sessionId, goal }: { sessionId: SessionId; goal?: { activation: string } }) => {
       const agent = ctx.agents.get(sessionId)
       const state = agent && states.get(agent)
-      if (state && goal?.activation !== 'armed') abortVerification(state)
+      if (state && goal?.activation !== 'armed') {
+        state.adjustments.invalidate()
+        state.summaries.clear()
+        abortVerification(state)
+      }
       publishStatus(sessionId)
     })
 
@@ -879,8 +906,7 @@ export function installGoalVerifierDriver(
       if (agent === undefined || agent.session !== session) return
       const state = stateFor(agent)
       if (event.type !== 'plan/mode') {
-        const round = event.type === 'user/message' && event.data.source.kind === 'goal'
-        state.objective.observe(event, session, round ? currentGoal(state)?.maxGoalRounds : undefined)
+        state.objective.observe(event, session)
         if (event.type === 'compaction/start') state.compactionOpen = event.data.turn === null ? 'manual' : 'automatic'
         if (event.type === 'compaction/end') {
           state.compactionOpen = undefined
@@ -910,6 +936,7 @@ export function installGoalVerifierDriver(
           observeToolResult(state, event)
           return
         case 'plan/mode': {
+          state.adjustments.invalidate()
           abortVerification(state)
           queueMicrotask(() => {
             if (states.get(agent) === state && agent.status === 'idle') requestDrive(state)
@@ -917,6 +944,9 @@ export function installGoalVerifierDriver(
           return
         }
         case 'user/message': {
+          if (event.surfaceOp === 'append' && event.data.source.kind === 'user') {
+            state.adjustments.enqueue(event.data.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n'))
+          }
           const data = event.data as { id?: MessageId }
           if (state.attempt !== undefined && data.id === state.attempt.messageId) {
             state.attempt.phase = 'admitted'
@@ -926,6 +956,9 @@ export function installGoalVerifierDriver(
         }
         case 'turn/end': {
           state.automaticTurnGoal = undefined
+          if (event.data.reason.kind === 'completed' && activeObjective(state)) {
+            state.summaries.capture(ctx, agent, event.data.turn)
+          }
           const data = event.data as { reason?: { kind?: string; reason?: { kind?: string } } }
           if (data.reason?.kind === 'max-tokens') {
             disarm(state)
@@ -964,7 +997,7 @@ export function installGoalVerifierDriver(
         && source.round === goal.roundsStarted + 1
     }
 
-    // Native pressure, overflow recovery and early Goal compaction share the
+    // Native pressure and overflow recovery share the
     // same session transaction. Leave explicit /compact and other calls alone.
     ctx.on('llm/stream', (request: GenerateOptions, next: () => AsyncIterable<StreamChunk>) => {
       if (request.purpose === 'compaction' && request.sessionId) {
@@ -975,51 +1008,27 @@ export function installGoalVerifierDriver(
       return next()
     })
 
-    // The tool batch is settled here and the turn is still open. A pending
-    // objective takes precedence over compaction and post-turn verification.
+    // User input is delivered normally. Only the stopping boundary waits for
+    // pending interpretation, so an accepted correction can enter this turn.
     ctx.on('agent/turn-stopping', async ({ agent, signal }: { agent: Agent; signal: AbortSignal }) => {
       const state = stateFor(agent)
-      function readyToStop(deliverEdit = false): boolean {
-        if (signal.aborted || state.compactionOpen || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return false
-        const goal = activeObjective(state)
-        if (!goal) return false
-        if (!state.objective.changed(agent.session, goal)) return true
-        if (deliverEdit) {
-          const message = state.objective.propose(agent.session, goal, false)
-          if (message) agent.inject(message)
-        }
-        return false
+      await state.adjustments.settle(signal)
+      if (signal.aborted || state.compactionOpen || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return
+      const goal = activeObjective(state)
+      if (goal && state.objective.changed(agent.session, goal)) {
+        const message = state.objective.propose(agent.session, goal)
+        if (message) agent.inject(message)
       }
-      if (!readyToStop(true) || state.stopCheck === agent.session.seq) return
-      try {
-        const engine = agentService(ctx, agent, 'compaction')
-        if (engine?.config?.auto !== true) return
-        state.stopCheck = agent.session.seq
-        await compactGoalTurn(ctx, engine, agent, signal, readyToStop)
-      } catch (error) {
-        signal.throwIfAborted()
-        if (state.compactionOpen) {
-          disarm(state)
-          throw error
-        }
-        ctx.logger.warn(`goal-verifier: post-turn pressure check failed: ${renderThrown(error)}`)
-      }
-      if (state.compactionOpen) {
-        disarm(state)
-        throw new Error('Goal compaction transaction did not close')
-      }
-      state.stopCheck = agent.session.seq
-      readyToStop(true)
     })
 
     // Re-read after downstream admission and pre-step compaction. A queued
     // stopping-boundary notice may have become stale before it was claimed.
-    function withObjective(agent: Agent, decision: PreStepDecision, hasRound: boolean): PreStepDecision {
+    function withObjective(agent: Agent, decision: PreStepDecision): PreStepDecision {
       if (decision.kind !== 'enter') return decision
       const state = stateFor(agent)
       const goal = activeObjective(state)
       const messages = decision.messages.filter(message => !isObjectiveContext(message))
-      const notice = goal && state.objective.propose(agent.session, goal, hasRound)
+      const notice = goal && state.objective.propose(agent.session, goal)
       if (notice) {
         const index = messages.findIndex(message => isGoalRoundSource(message.source))
         messages.splice(index < 0 ? messages.length : index, 0, notice)
@@ -1027,12 +1036,12 @@ export function installGoalVerifierDriver(
       return { ...decision, messages }
     }
 
-    ctx.on('agent/pre-step', async ({ agent, messages, signal }: { agent: Agent; messages: UserMessage[]; signal: AbortSignal }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision> => {
+    ctx.on('agent/pre-step', async ({ agent, messages, signal, turn }: { agent: Agent; messages: UserMessage[]; signal: AbortSignal; turn: number }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision> => {
       const submitted = messages.find((message): message is UserMessage & { source: GoalMessageSource } =>
         isGoalRoundSource(message.source))
       if (submitted === undefined) {
         const decision = await next()
-        return signal.aborted ? decision : withObjective(agent, decision, false)
+        return signal.aborted ? decision : withObjective(agent, decision)
       }
       const { content, source } = submitted
       const state = stateFor(agent)
@@ -1052,6 +1061,19 @@ export function installGoalVerifierDriver(
         restoreOtherClaimed(agent, messages, submitted.id)
         requestDrive(state)
         return { kind: 'reject' }
+      }
+      // Reset the surface before DSH checks pressure or decides which
+      // persistent context (instructions, skills, etc.) needs re-admission.
+      const handoff = state.attempt?.handoff
+      if (handoff && !signal.aborted) {
+        try {
+          commitHandoff(ctx, agent.session, turn, handoff)
+        } catch (error) {
+          state.attempt = undefined
+          restoreOtherClaimed(agent, messages, submitted.id)
+          disarm(state)
+          throw error
+        }
       }
       let decision: PreStepDecision
       try {
@@ -1090,8 +1112,8 @@ export function installGoalVerifierDriver(
         requestDrive(state)
         return { kind: 'reject' }
       }
-      return withObjective(agent, { ...decision, startsRequestSeries: true }, true)
-    })
+      return withObjective(agent, { ...decision, startsRequestSeries: true })
+    }, { prepend: true })
 
     // Loading a lifecycle driver over existing agents never inherits hidden
     // automatic authority from an earlier producer instance.

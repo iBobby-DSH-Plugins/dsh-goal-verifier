@@ -12,5 +12,3 @@
 - insert:
     - id: goal-verifier
       name: 'dsh-goal-verifier'
-      config:
-        defaultGoal: prototype

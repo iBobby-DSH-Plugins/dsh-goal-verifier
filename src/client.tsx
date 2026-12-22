@@ -1,4 +1,3 @@
-import { registerDevelopmentGoals } from './client/development-goals.js'
 /**
  * dsh-goal-verifier Client entry.
  *
@@ -1374,5 +1373,4 @@ export function apply(ctx: ClientContext): void {
     id: 'goal-verifier-model',
     order: 10,
   }, GoalVerifierModelCard))
-  registerDevelopmentGoals(ctx)
 }

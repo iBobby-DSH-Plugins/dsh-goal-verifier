@@ -25,6 +25,8 @@ class ScriptedAdapter extends LlmAdapter {
     this.requests = []
   }
   async *stream(options) {
+    if (options.purpose === 'compaction') { yield* textChunks('summary'); return }
+    if (options.purpose === 'goal-adjustment') { yield* textChunks('{"decision":"unchanged","objective":""}'); return }
     this.requests.push(options)
     const result = await this.handler(options, this.requests.length)
     if (result === 'hang') {
@@ -227,13 +229,13 @@ describe('in-conversation verification timeline lifecycle', () => {
           return textChunks(JSON.stringify({
             decision: 'continue',
             reason: 'Only step 1 finished.',
-            nextAction: 'Finish step 2 and verify.',
+            continuationPrompt: 'Finish step 2 and verify.',
           }))
         }
         return textChunks(JSON.stringify({
           decision: 'complete',
           reason: 'Step 1 and step 2 verified.',
-          nextAction: '',
+          continuationPrompt: '',
         }))
       }
       return textChunks('Done with current turn.')
@@ -298,7 +300,8 @@ describe('in-conversation verification timeline lifecycle', () => {
     assert.equal(finalStatus.verifications[0].iteration, 1)
     assert.equal(finalStatus.verifications[0].outcome, 'incomplete')
     assert.equal(finalStatus.verifications[0].reason, 'Only step 1 finished.')
-    assert.equal(finalStatus.verifications[0].nextAction, 'Finish step 2 and verify.')
+    assert.equal(finalStatus.verifications[0].workSummaries, undefined)
+    assert.equal(finalStatus.verifications[0].continuationPrompt, undefined)
     assert.equal(finalStatus.verifications[1].turn, 2)
     assert.equal(finalStatus.verifications[1].iteration, 2)
     assert.equal(finalStatus.verifications[1].outcome, 'complete')
@@ -313,6 +316,8 @@ describe('in-conversation verification timeline lifecycle', () => {
     await ctx.fiber.dispose()
     contexts.pop()
 
+    const persisted = goalVerifier.readSessionVerificationsSync(sessionId, home)
+    assert.deepEqual(persisted.map(r => r.workSummaries), [[{ turn: 1, text: 'summary' }], [{ turn: 2, text: 'summary' }]])
     const { routes: coldRoutes } = await createTimelineHarness(() => textChunks('unused'), home)
     const coldStatus = await callStatus(coldRoutes, sessionId)
     assert.equal(coldStatus.goalActive, false)
@@ -337,7 +342,7 @@ describe('in-conversation verification timeline lifecycle', () => {
         return textChunks(JSON.stringify({
           decision: 'complete',
           reason: 'Completed after user followup.',
-          nextAction: '',
+          continuationPrompt: '',
         }))
       }
       return textChunks('Turn output.')
@@ -381,7 +386,7 @@ describe('in-conversation verification timeline lifecycle', () => {
           return textChunks(JSON.stringify({
             decision: 'blocked',
             reason: 'Need user confirmation for production deploy.',
-            nextAction: '',
+            continuationPrompt: '',
           }))
         }
         if (verifyIndex === 2) {
@@ -390,7 +395,7 @@ describe('in-conversation verification timeline lifecycle', () => {
         return textChunks(JSON.stringify({
           decision: 'continue',
           reason: 'Still missing final check.',
-          nextAction: 'Run final check',
+          continuationPrompt: 'Run final check',
         }))
       }
       return textChunks('Working...')

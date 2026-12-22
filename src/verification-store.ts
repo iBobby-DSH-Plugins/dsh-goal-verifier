@@ -92,6 +92,10 @@ function sanitizeRecord(raw: unknown, normalizeRunning: boolean): GoalVerificati
   const reasoningEffort = clampText(r.reasoningEffort)
   const reason = typeof r.reason === 'string' ? r.reason.trim() : undefined
   const nextAction = outcome === 'incomplete' && typeof r.nextAction === 'string' ? r.nextAction.trim() : undefined
+  const workSummaries = Array.isArray(r.workSummaries) ? r.workSummaries.flatMap(item =>
+    item && Number.isSafeInteger(item.turn) && item.turn > 0 && item.turn <= turn
+      && typeof item.text === 'string' && item.text.trim()
+      ? [{ turn: Number(item.turn), text: String(item.text).trim() }] : []) : []
   const rawFinished = r.finishedAt
   const finishedAt = outcome === 'running'
     ? undefined
@@ -110,6 +114,7 @@ function sanitizeRecord(raw: unknown, normalizeRunning: boolean): GoalVerificati
     ...model ? { model } : {},
     ...reasoningEffort ? { reasoningEffort } : {},
     ...reason ? { reason } : {},
+    ...workSummaries.length ? { workSummaries } : {},
     ...nextAction ? { nextAction } : {},
     startedAt,
     ...finishedAt !== undefined ? { finishedAt } : {},

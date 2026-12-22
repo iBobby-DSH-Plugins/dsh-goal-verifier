@@ -52,38 +52,12 @@ export const GOAL_EXECUTION = __PROMPT_GOAL_EXECUTION__
 
 export const GOAL_CONTINUATION_RESUME = __PROMPT_GOAL_CONTINUATION_RESUME__
 
-function goalTime(goal: GoalView): string {
-  const now = Date.now()
-  return `Current time: ${new Date(now).toISOString()}. Wall time since goal creation (including pauses): ${Math.max(0, Math.floor((now - goal.createdAt) / 1000))}s.`
-}
-
-/** Render the continuation prompt injected into the next admitted goal round. */
-export function renderGoalContinuationPrompt(
-  goal: GoalView,
-  round: number,
-  verdict?: Pick<VerifierVerdict, 'reason' | 'nextAction'>,
-): ContentBlock[] {
-  const nextAction = verdict?.nextAction?.trim() ?? ''
-  const reason = verdict?.reason?.trim() ?? ''
-  const launch = round === 1 && !verdict
-  const lines = [
-    '<goal_round>',
-    goalTime(goal),
-    `Round: ${round}/${goal.maxGoalRounds}`,
-    launch ? 'Begin the active goal.' : 'Continue the full active goal.',
-    'Use get_goal if the objective is missing or incomplete.',
-  ]
-  if (reason || nextAction) {
-    lines.push('<verification>', 'Verifier feedback (check against current evidence and user requirements):')
-    if (reason) lines.push(`Reason: ${escapeGoalPromptText(reason)}`)
-    if (nextAction) lines.push(`Next action: ${escapeGoalPromptText(nextAction)}`)
-    lines.push('</verification>')
-  }
-  if (!launch) {
-    lines.push(GOAL_CONTINUATION_RESUME)
-  }
-  lines.push('</goal_round>')
-  return [{ type: 'text', text: lines.join('\n') }]
+/** The durable round identity lives in the message source only. */
+export function renderGoalContinuationPrompt(_goal: GoalView, round: number): ContentBlock[] {
+  const text = round === 1
+    ? 'Begin the active goal. Use get_goal if the objective is missing or incomplete.'
+    : GOAL_CONTINUATION_RESUME
+  return [{ type: 'text', text: '<goal_execution>\n' + text + '\n</goal_execution>' }]
 }
 
 const FENCED_JSON_RE = new RegExp("```(?:json)?\\s*\\n?([\\s\\S]*?)```", "gi")
@@ -130,7 +104,7 @@ const VALID_DECISIONS = new Set<VerifierDecision>(['complete', 'blocked', 'conti
 /**
  * Parse and strictly validate one three-state verifier JSON response.
  * Returns undefined when the output is malformed or violates the contract
- * (for example continue with an empty nextAction).
+ * (for example continue with an empty continuationPrompt).
  */
 export function parseVerifierOutput(text: string): VerifierVerdict | undefined {
   for (const candidate of extractJsonCandidates(text)) {
@@ -146,12 +120,12 @@ export function parseVerifierOutput(text: string): VerifierVerdict | undefined {
     if (typeof decision !== 'string' || !VALID_DECISIONS.has(decision as VerifierDecision)) continue
     const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
     if (reason.length === 0) continue
-    const nextAction = typeof record.nextAction === 'string' ? record.nextAction.trim() : ''
-    if (decision === 'continue' && nextAction.length === 0) continue
+    const continuationPrompt = typeof record.continuationPrompt === 'string' ? record.continuationPrompt.trim() : ''
+    if (decision === 'continue' && continuationPrompt.length === 0) continue
     return {
       decision: decision as VerifierDecision,
       reason,
-      nextAction: decision === 'continue' ? nextAction : '',
+      continuationPrompt: decision === 'continue' ? continuationPrompt : '',
     }
   }
   return undefined

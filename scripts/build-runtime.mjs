@@ -8,13 +8,11 @@ rmSync('lib', { recursive: true, force: true })
 await build({
   entry: [
     'src/index.ts',
-    'src/development-goals.ts',
     'src/http.ts',
-    'src/presets.ts',
-    'src/preset-store.ts',
     'src/errors.ts',
     'src/driver.ts',
     'src/goal-compaction.ts',
+    'src/goal-adjustment.ts',
     'src/host-contract.ts',
     'src/objective.ts',
     'src/verifier.ts',

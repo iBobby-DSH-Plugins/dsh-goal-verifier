@@ -113,6 +113,7 @@ export interface SystemPromptServiceLike {
 export interface GoalServiceLike {
   get(agent: Agent): GoalView | undefined
   disarm(agent: Agent): GoalView | undefined
+  edit(agent: Agent, ref: GoalRef, request: { objective: string }): GoalView
   pause(agent: Agent, ref: GoalRef): GoalView
   complete(agent: Agent, ref: GoalRef): GoalView
   block(agent: Agent, ref: GoalRef, reason: { readonly code: string; readonly message: string }): GoalView
@@ -188,7 +189,7 @@ export interface HostContext {
   readonly llm: LlmServiceLike
   get<K extends keyof OptionalHostServices>(name: K): OptionalHostServices[K] | undefined
   get(name: string): unknown
-  on(name: string, listener: (...args: any[]) => any): () => void
+  on(name: string, listener: (...args: any[]) => any, options?: { prepend?: boolean }): () => void
   effect(callback: () => (() => void) | Generator<() => Promise<void> | void, void, unknown>, label?: string): () => void
 }
 

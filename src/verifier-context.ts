@@ -4,13 +4,13 @@ import type { GoalVerificationRecord } from './protocol.js'
 
 export const VERIFIER_SYSTEM_PROMPT = __PROMPT_VERIFIER_SYSTEM__
 
-type Reply = { kind: 'assistant' | 'assistant_final' | 'assistant_interrupted'; text: string }
+type Reply = { kind: 'assistant_final' | 'work_summary'; text: string }
 type Entry =
   | Reply
   | { kind: 'user'; text: string }
   | { kind: 'create' | 'edit'; revision: number; objective: string; maxRounds: number }
   | { kind: 'pause' | 'resume' | 'block'; revision: number }
-  | { kind: 'verification'; iteration: number; revision: number; decision: 'complete' | 'continue' | 'blocked'; reason?: string; nextAction?: string }
+  | { kind: 'verification'; iteration: number; revision: number; decision: 'complete' | 'continue' | 'blocked'; reason?: string }
 
 function visibleText(content: readonly ContentBlock[]): string {
   return content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
@@ -21,13 +21,13 @@ function reviewsByTurn(goal: GoalView, records: readonly GoalVerificationRecord[
   const seen = new Set<string>()
   for (const record of records) {
     if (record.goalId !== goal.id || record.revision > goal.revision) continue
-    const { outcome, iteration, revision, reason, nextAction, turn } = record
+    const { outcome, iteration, revision, reason, turn } = record
     if (outcome !== 'complete' && outcome !== 'incomplete' && outcome !== 'blocked') continue
     if (record.id && seen.has(record.id)) continue
     if (record.id) seen.add(record.id)
     const entries = reviews.get(turn) ?? []
     entries.push({ kind: 'verification', iteration, revision,
-      decision: outcome === 'incomplete' ? 'continue' : outcome, reason, nextAction })
+      decision: outcome === 'incomplete' ? 'continue' : outcome, reason })
     reviews.set(turn, entries)
   }
   return reviews
@@ -67,6 +67,12 @@ function conversationFor(
     }
   }
   const reviews = reviewsByTurn(goal, records)
+  const summaries = new Map<number, string>()
+  for (const record of records) {
+    if (record.goalId !== goal.id || record.revision > goal.revision
+      || record.outcome === 'cancelled' || record.outcome === 'failed') continue
+    for (const { turn, text } of record.workSummaries ?? []) summaries.set(turn, text)
+  }
   const entries: Entry[] = []
   // Equal text can be an intentional repeat. Only source identity denotes a duplicate.
   const seenMessages = new Set<string>()
@@ -110,13 +116,17 @@ function conversationFor(
         const { message, interrupted } = event.data
         const text = visibleText(message.content)
         if (!text.trim()) break
-        const reply: Reply = { kind: interrupted ? 'assistant_interrupted' : 'assistant', text }
-        entries.push(reply)
-        if (!interrupted && !message.content.some(block => block.type === 'tool-call')) finalCandidate = reply
+        if (!interrupted && !message.content.some(block => block.type === 'tool-call')) {
+          finalCandidate = { kind: 'assistant_final', text }
+        }
         break
       }
       case 'turn/end': {
-        if (finalCandidate && event.data.reason.kind === 'completed') finalCandidate.kind = 'assistant_final'
+        if (event.data.reason.kind === 'completed') {
+          const text = summaries.get(event.data.turn)
+          if (text) entries.push({ kind: 'work_summary', text })
+          if (finalCandidate) entries.push(finalCandidate)
+        }
         finalCandidate = undefined
         const prior = reviews.get(event.data.turn)
         if (prior) entries.push(...prior)

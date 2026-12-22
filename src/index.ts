@@ -31,7 +31,6 @@ import type {
 import { DEFAULT_VERIFIER_CONFIG } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
-import { installDevelopmentGoals } from './development-goals.js'
 import { jsonResponse, queryParam, readJsonBody } from './http.js'
 
 export { CREATE_GOAL_DESCRIPTION, GET_GOAL_DESCRIPTION, installGoalToolMask } from './tool-mask.js'
@@ -79,8 +78,6 @@ export const name = 'goal-verifier'
 export const inject = ['agents', 'goals', 'sessions', 'llm', 'systemPrompt']
 
 export interface Config {
-  /** Built-in development prompt inherited by new sessions. */
-  defaultGoal?: string
   /** Optional provider override for verifier calls; empty reuses the session model. */
   verifierProvider?: string
   /** Optional model override for verifier calls; empty reuses the session model. */
@@ -92,7 +89,6 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
-  defaultGoal: z.string().default('prototype'),
   verifierProvider: z.string().default(''),
   verifierModel: z.string().default(''),
   verifierReasoningEffort: z.string().default(''),
@@ -236,8 +232,6 @@ export function apply(ctx: HostContext, config?: Config): void {
   // 2. Install verifier-backed goal round driver with wakeup-source deferral & hot model config.
   const driver = installGoalVerifierDriver(ctx, currentVerifierConfig)
 
-  const developmentRoutes = installDevelopmentGoals(ctx, config)
-
   // 3. Serve loopback-only status, SSE, and verifier model config endpoints when webServer is composed.
   ctx.inject(['webServer'], web => {
     const openStreams = new Set<() => void>()
@@ -259,11 +253,6 @@ export function apply(ctx: HostContext, config?: Config): void {
           res.end()
         },
       }), 'goal-verifier: ' + path)
-    }
-
-    for (const route of developmentRoutes) {
-      if (route.method === 'GET') serve(route.path, route.handler)
-      else serve(route.path, undefined, route.handler)
     }
 
     const status: Handler = async (req, res) => {

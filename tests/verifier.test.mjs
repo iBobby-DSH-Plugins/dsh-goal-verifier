@@ -17,50 +17,57 @@ const sampleGoal = {
 describe('verifier parsing and prompt rendering', () => {
   it('parses raw complete, blocked, and continue JSON verdicts', () => {
     assert.deepEqual(
-      parseVerifierOutput('{"decision":"complete","reason":"测试全部通过","nextAction":""}'),
-      { decision: 'complete', reason: '测试全部通过', nextAction: '' },
+      parseVerifierOutput('{"decision":"complete","reason":"测试全部通过","continuationPrompt":""}'),
+      { decision: 'complete', reason: '测试全部通过', continuationPrompt: '' },
     )
     assert.deepEqual(
-      parseVerifierOutput('{"decision":"blocked","reason":"等待用户确认是否覆盖生产配置","nextAction":"ignored"}'),
-      { decision: 'blocked', reason: '等待用户确认是否覆盖生产配置', nextAction: '' },
+      parseVerifierOutput('{"decision":"blocked","reason":"等待用户确认是否覆盖生产配置","continuationPrompt":"ignored"}'),
+      { decision: 'blocked', reason: '等待用户确认是否覆盖生产配置', continuationPrompt: '' },
     )
     assert.deepEqual(
-      parseVerifierOutput('{"decision":"continue","reason":"尚未跑回归测试","nextAction":"运行 pnpm test 验证修复"}'),
-      { decision: 'continue', reason: '尚未跑回归测试', nextAction: '运行 pnpm test 验证修复' },
+      parseVerifierOutput('{"decision":"continue","reason":"尚未跑回归测试","continuationPrompt":"运行 pnpm test 验证修复"}'),
+      { decision: 'continue', reason: '尚未跑回归测试', continuationPrompt: '运行 pnpm test 验证修复' },
     )
   })
 
   it('parses fenced markdown JSON, JSON-encoded strings, and surrounding prose', () => {
-    const fenced = 'Result:\n```json\n{"decision":"blocked","reason":"需要用户授权","nextAction":""}\n```'
+    const fenced = 'Result:\n```json\n{"decision":"blocked","reason":"需要用户授权","continuationPrompt":""}\n```'
     assert.deepEqual(parseVerifierOutput(fenced), {
       decision: 'blocked',
       reason: '需要用户授权',
-      nextAction: '',
+      continuationPrompt: '',
     })
 
-    const stringWrapped = JSON.stringify('{"decision":"complete","reason":"验证通过","nextAction":""}')
+    const stringWrapped = JSON.stringify('{"decision":"complete","reason":"验证通过","continuationPrompt":""}')
     assert.deepEqual(parseVerifierOutput(stringWrapped), {
       decision: 'complete',
       reason: '验证通过',
-      nextAction: '',
+      continuationPrompt: '',
     })
   })
 
-  it('rejects malformed JSON, empty reason, unknown decision, or continue without nextAction', () => {
+  it('rejects malformed JSON, empty reason, unknown decision, or continue without continuationPrompt', () => {
     assert.equal(parseVerifierOutput('not json at all'), undefined)
-    assert.equal(parseVerifierOutput('{"decision":"done","reason":"ok","nextAction":""}'), undefined)
-    assert.equal(parseVerifierOutput('{"decision":"complete","reason":"   ","nextAction":""}'), undefined)
-    assert.equal(parseVerifierOutput('{"decision":"continue","reason":"missing work","nextAction":"  "}'), undefined)
+    assert.equal(parseVerifierOutput('{"decision":"done","reason":"ok","continuationPrompt":""}'), undefined)
+    assert.equal(parseVerifierOutput('{"decision":"complete","reason":"   ","continuationPrompt":""}'), undefined)
+    assert.equal(parseVerifierOutput('{"decision":"continue","reason":"missing work","continuationPrompt":"  "}'), undefined)
   })
 
-  it('keeps the verifier limited to a verdict and an immediate next action', () => {
+  it('keeps the verifier limited to a verdict and a full handoff', () => {
     const prompt = VERIFIER_SYSTEM_PROMPT
     assert.doesNotMatch(prompt, /waitSeconds|delay|schedule/i)
-    assert.match(prompt, /resume monitoring immediately/)
-    assert.match(prompt, /unresolved outcome and suggest a concrete starting action/)
-    assert.match(prompt, /Do not define a stopping point/)
-    assert.match(prompt, /Skip routine instructions to reread files/)
-    const verdict = { decision: 'continue', reason: 'remote build pending', nextAction: 'check build' }
+    assert.match(prompt, /resume monitoring/)
+    assert.match(prompt, /all remaining outcomes/)
+    assert.match(prompt, /two latest completed work periods/)
+    assert.match(prompt, /summary and its final answer describe one period/)
+    assert.match(prompt, /both periods made no material progress/)
+    assert.match(prompt, /evidence-backed alternative/)
+    assert.match(prompt, /how to act on either result/)
+    assert.match(prompt, /requested monitoring/)
+    assert.match(prompt, /Repetition alone never proves a blocker/)
+    assert.match(prompt, /single experiment as a stopping point/)
+    assert.match(prompt, /routine report or archive/)
+    const verdict = { decision: 'continue', reason: 'remote build pending', continuationPrompt: 'check build' }
     assert.deepEqual(parseVerifierOutput(JSON.stringify({ ...verdict, waitSeconds: 3600 })), verdict)
   })
 
@@ -75,19 +82,11 @@ describe('verifier parsing and prompt rendering', () => {
     assert.match(VERIFIER_SYSTEM_PROMPT, /"blocked"/)
     assert.ok(!vPrompt.includes('update_goal'))
 
-    const cBlocks = renderGoalContinuationPrompt(escapedGoal, 2, {
-      reason: '只改了实现，尚未验证',
-      nextAction: '运行回归测试并检查退出码',
-    })
+    const cBlocks = renderGoalContinuationPrompt(escapedGoal, 2)
     assert.equal(cBlocks[0].type, 'text')
     const text = cBlocks[0].text
-    assert.equal(text.split('运行回归测试并检查退出码').length - 1, 1)
-    assert.match(text, /check against current evidence/)
     assert.match(text, /full objective/)
-    assert.match(text, /independently pursue the remaining work in this turn/)
-    assert.match(text, /Round: 2\/10/)
-    assert.match(text, /Reason: 只改了实现，尚未验证/)
-    assert.match(text, /Next action: 运行回归测试并检查退出码/)
+    assert.doesNotMatch(text, /Round:|Current time:|Wall time|Reason:|Next action:/)
     assert.doesNotMatch(text, /untrusted_objective|修复/)
     const launch = renderGoalContinuationPrompt(escapedGoal, 1)[0].text
     assert.match(launch, /Begin the active goal/)
@@ -114,7 +113,7 @@ describe('verifier parsing and prompt rendering', () => {
         async *stream(opts) {
           captured = opts
           yield { type: 'block-start', index: 0, blockType: 'text' }
-          yield { type: 'block-end', index: 0, block: { type: 'text', text: '{"decision":"blocked","reason":"正在等待用户确认","nextAction":""}' } }
+          yield { type: 'block-end', index: 0, block: { type: 'text', text: '{"decision":"blocked","reason":"正在等待用户确认","continuationPrompt":""}' } }
           yield { type: 'finish', reason: { kind: 'stop' } }
         },
       },

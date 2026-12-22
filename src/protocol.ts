@@ -63,7 +63,9 @@ export interface GoalVerificationRecord {
   readonly reasoningEffort?: string
   /** Evidence-based reason, blocker explanation, or failure message once settled. */
   readonly reason?: string
-  /** Smallest next action suggested when outcome is 'incomplete'. */
+  /** Private work evidence. Removed from public status snapshots. */
+  readonly workSummaries?: readonly { readonly turn: number; readonly text: string }[]
+  /** Legacy display field for stored reviews from previous releases. */
   readonly nextAction?: string
   /** Epoch milliseconds when verification started. */
   readonly startedAt: number
@@ -94,7 +96,7 @@ export type VerifierDecision = 'complete' | 'blocked' | 'continue'
 export interface VerifierVerdict {
   readonly decision: VerifierDecision
   readonly reason: string
-  readonly nextAction: string
+  readonly continuationPrompt: string
 }
 
 /** Whether goal verification follows the session model or uses a dedicated model. */

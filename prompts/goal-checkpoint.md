@@ -16,7 +16,7 @@ Use these sections in the user's language, omitting empty sections:
 Merge still-valid facts from earlier checkpoints. Silently discard superseded
 instructions, even when the user quotes them to correct them. Omit all round
 numbers, elapsed time and reporting history, including statements about what has
-not been reported. Do not quote or explain discarded material. Automatic rounds,
+not been reported. Do not quote or explain discarded material. Handoffs,
 verifier suggestions and assistant reports do not create requirements. Keep any
 user-requested report or cadence under Objective and constraints. Never append a
 generic closing step such as reporting results, presenting files or sending a

@@ -62,6 +62,8 @@ class CatalogAdapter extends LlmAdapter {
     }
   }
   async *stream(options) {
+    if (options.purpose === 'compaction') { yield* textChunks('summary'); return }
+    if (options.purpose === 'goal-adjustment') { yield* textChunks('{"decision":"unchanged","objective":""}'); return }
     this.requests.push(options)
     const chunks = await this.onStream(options, this.requests.length)
     for (const chunk of chunks) yield chunk
@@ -211,7 +213,7 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
       },
     }, (opts) => {
       if (opts.purpose === 'goal-verifier') {
-        return textChunks('{"decision":"complete","reason":"核验通过","nextAction":""}')
+        return textChunks('{"decision":"complete","reason":"核验通过","continuationPrompt":""}')
       }
       step += 1
       if (step === 1 || step === 3) {
@@ -303,6 +305,6 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
     assert.equal(verifierReqs2[1].model, 'primary-big')
     assert.equal(verifierReqs2[1].reasoningEffort, undefined)
     assert.equal(verifierReqs2[1].system, verifierReqs1[0].system)
-    assert.doesNotMatch(verifierReqs2[1].messages[0].content[0].text, /任务 1|goal_round/)
+    assert.doesNotMatch(verifierReqs2[1].messages[0].content[0].text, /任务 1|goal_execution/)
   })
 })

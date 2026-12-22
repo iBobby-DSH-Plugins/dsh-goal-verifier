@@ -94,14 +94,12 @@ it('keeps original text through compaction, edits and resume, with only matching
   assert.deepEqual(input.conversation, [
     { kind: 'user', text: request },
     { kind: 'create', revision: 1, objective: '运行测试', maxRounds: 256 },
-    { kind: 'assistant', text: '准备测试\n检查环境' },
     { kind: 'assistant_final', text: '需要调整' },
-    { kind: 'verification', iteration: 1, revision: 1, decision: 'continue', reason: '还没验证', nextAction: '运行测试' },
+    { kind: 'verification', iteration: 1, revision: 1, decision: 'continue', reason: '还没验证' },
     { kind: 'pause', revision: 2 },
     { kind: 'edit', revision: 3, objective: goal.objective, maxRounds: 256 },
     { kind: 'resume', revision: 4 },
     { kind: 'user', text: '增加并发检查' },
-    { kind: 'assistant_interrupted', text: '正在执行' },
     { kind: 'assistant_final', text: long },
   ])
 })
@@ -112,7 +110,6 @@ it('starts idle goals at creation and never promotes a tool step or failed turn 
     start(3), assistant([text('partial')]), end(3, 'max-tokens')]
   assert.deepEqual(JSON.parse(renderVerifierPrompt(goal, events)).conversation, [
     { kind: 'create', revision: 1, objective: goal.objective, maxRounds: 256 },
-    { kind: 'assistant', text: 'progress' }, { kind: 'assistant', text: 'partial' },
   ])
 })
 
