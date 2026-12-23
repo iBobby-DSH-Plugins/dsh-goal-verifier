@@ -5,7 +5,9 @@
 # or active session schedules can wake the agent, and runs a cache-reusing
 # three-state verifier (complete / blocked / continue) when the agent settles.
 # The browser half adds a live "正在等待自动唤醒" indicator with hover details
-# to the left of the Goal bar's right-aligned action buttons.
+# to the left of the Goal bar's right-aligned action buttons, plus a "目标状态"
+# section in the official Session Panel with duration, rounds, and per-round
+# model request counts.
 - id: goal-round-driver
   disabled: true
 

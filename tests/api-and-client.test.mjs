@@ -67,7 +67,11 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
       id: 'child-live-1',
       local: true,
     })
-    ctx.goals.create(agent, { objective: 'SSE test' })
+    const goal = ctx.goals.create(agent, { objective: 'SSE test' })
+    assert.deepEqual(ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests, {
+      goalId: goal.id,
+      rounds: [],
+    })
 
     // Reject non-loopback request.
     const statusRoute = routes.get('/api/goal-verifier/status')
@@ -124,7 +128,8 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(typeof client.apply, 'function')
     assert.deepEqual([...client.inject], ['slots'])
 
-    // Registers into conversation.input.dock, conversation.chat.turnTail, and settings.models.footer
+    // Registers into conversation.input.dock, conversation.chat.turnTail, settings.models.footer,
+    // and the official Session Panel custom section slot.
     const registered = []
     client.apply({
       slots: {
@@ -132,13 +137,18 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
         register(spec, comp) { return { spec, comp } },
       },
     })
-    assert.equal(registered.length, 3)
+    assert.equal(registered.length, 4)
     assert.equal(registered[0].key, 'conversation.input.dock')
     assert.equal(registered[0].reg.spec.id, 'goal-verifier-status')
     assert.equal(registered[1].key, 'conversation.chat.turnTail')
     assert.equal(registered[1].reg.spec.id, 'goal-verifier-turn-divider')
     assert.equal(registered[2].key, 'settings.models.footer')
     assert.equal(registered[2].reg.spec.id, 'goal-verifier-model')
+    assert.equal(registered[3].key, 'conversation.session.panel.section')
+    assert.equal(registered[3].reg.spec.id, 'goal-verifier-goal-status')
+    assert.equal(registered[3].reg.spec.order, 20)
+    assert.equal(typeof registered[3].reg.spec.label, 'function')
+    assert.match(registered[3].reg.spec.label(), /目标状态|Goal status/)
 
     // Goal verification divider formatting & SSR rendering across all lifecycle states.
     assert.equal(client.formatVerificationRoute({ provider: 'zai', model: 'glm-5', reasoningEffort: 'low' }), 'zai / glm-5 (low)')

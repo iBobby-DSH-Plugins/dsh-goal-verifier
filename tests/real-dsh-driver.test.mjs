@@ -313,6 +313,11 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
       kind: 'verification', decision: 'continue', iteration: 1, revision: 1,
       reason: '尚未运行测试',
     })
+    await agent.whenIdle()
+    assert.deepEqual(ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests, {
+      goalId: goal.id,
+      rounds: [{ round: 1, requests: 1 }],
+    })
   })
 
   it('defers verification while a real background job runs, exposes waiting status, then verifies after job wakes agent', async () => {
@@ -524,6 +529,12 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     assert.match(guidance[4], /earlier instructions from goal-verifier:repeated-observation no longer apply/)
     assert.equal(adapter.requests.length, 6)
     assert.doesNotMatch(JSON.stringify(adapter.requests.at(-1).messages), /private-pending|private-finished|identical results/)
+    const goal = ctx.goals.get(agent)
+    assert.ok(goal)
+    assert.deepEqual(ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests, {
+      goalId: goal.id,
+      rounds: [{ round: 1, requests: 5 }],
+    })
   })
 
   it('keeps external polling in the main turn and verifies only after the result', async () => {
@@ -1234,6 +1245,82 @@ describe('isolated user steering', () => {
     assert.equal(adapter.summaries.length, 1)
     assert.ok(!agent.session.snapshotEvents().some(e => JSON.stringify(e).includes(req.system)))
   })
+
+  for (const [firstResult, separateCorrections] of [
+    ['{"decision":"update","objective":"intermediate objective"}', false],
+    ['{"decision":"unchanged","objective":""}', false],
+    ['bad result', true],
+  ]) {
+    it('finishes the merged adjustment before a cancelled adapter returns ' + firstResult, async () => {
+      const gate = Promise.withResolvers()
+      const messages = ['Use Python.', 'Correction, use Rust.', 'Only for the CLI.']
+      let step = 0
+      const { ctx, agent, adapter } = await createRealHarness(async opts => {
+        if (opts.purpose === 'goal-verifier') return verified()
+        if (++step === 1) return toolCallChunks('initial', 'initial_input', {})
+        if (step === 2) {
+          await waitFor(() => adapter.adjustments.length === 1)
+          return toolCallChunks('correction', 'correct_input', {})
+        }
+        if (step === 3 && separateCorrections) {
+          await waitFor(() => adapter.adjustments.length === 2)
+          return toolCallChunks('clarification', 'clarify_input', {})
+        }
+        return textChunks('done')
+      }, { adjust: async () => {
+        if (adapter.adjustments.length <= (separateCorrections ? 2 : 1)) {
+          await gate.promise
+          return textChunks(firstResult)
+        }
+        return textChunks('{"decision":"update","objective":"Rust CLI"}')
+      } })
+      registerAction(ctx, 'initial_input', async () => {
+        agent.inject(human(messages[0]))
+        return 'ok'
+      })
+      registerAction(ctx, 'correct_input', async () => {
+        agent.inject(human(messages[1]))
+        if (!separateCorrections) agent.inject(human(messages[2]))
+        return 'ok'
+      })
+      registerAction(ctx, 'clarify_input', async () => {
+        agent.inject(human(messages[2]))
+        return 'ok'
+      })
+      ctx.goals.create(agent, { objective: 'Build CLI' })
+      const cancelled = separateCorrections ? 2 : 1
+      await waitFor(() => step >= cancelled + 2)
+      assert.match(requestText(adapter.requests[cancelled + 1]), /Only for the CLI/)
+      for (const req of adapter.adjustments.slice(0, cancelled)) assert.equal(req.signal.aborted, true)
+      try {
+        await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+      } finally {
+        gate.resolve()
+      }
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(adapter.adjustments.map(req => JSON.parse(requestText(req))), [
+        { currentObjective: 'Build CLI', newUserMessages: messages.slice(0, 1) },
+        ...(separateCorrections ? [{ currentObjective: 'Build CLI', newUserMessages: messages.slice(0, 2) }] : []),
+        { currentObjective: 'Build CLI', newUserMessages: messages },
+      ])
+      assert.equal(ctx.goals.get(agent).objective, 'Rust CLI')
+      const events = agent.session.snapshotEvents()
+      assert.doesNotMatch(JSON.stringify(events), /intermediate objective/)
+      const ids = events.filter(e => e.type === 'user/message' && e.data.source.kind === 'user').map(e => e.data.id)
+      assert.equal(ids.length, 3)
+      const path = adjustmentLogPath(agent.session.id)
+      const records = await waitFor(() => {
+        if (!existsSync(path)) return
+        const lines = readFileSync(path, 'utf8').trim().split('\n')
+        if (lines.length === cancelled + 1) return lines.map(line => JSON.parse(line))
+      })
+      assert.deepEqual(records.map(r => [r.messageIds, r.revision, r.appliedRevision, r.outcome]), [
+        [ids.slice(0, 1), 1, undefined, 'superseded'],
+        ...(separateCorrections ? [[ids.slice(0, 2), 1, undefined, 'superseded']] : []),
+        [ids, 1, 2, 'updated'],
+      ])
+    })
+  }
 
   it('does not apply a stale adjustment after a manual edit or clear followed by a new goal', async () => {
     for (const replace of [false, true]) {

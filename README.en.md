@@ -26,7 +26,13 @@ Try the command below. Use `/goal pause` to pause, `/goal resume` to resume and 
 
 Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Settings → Models. With dsh-codex, disable native compaction or choose a compaction model that returns text.
 
+## Goal status in the Session panel
+
+The official Session panel now includes a Goal status section with the live goal duration, rounds used / limit, and a line chart of model requests per round. Duration ticks from goal creation and stops at completion; with no rounds yet it shows an empty state. Each round counts the model steps (`step/start`) it carries, and an in-progress round is counted immediately. Replacing or clearing the goal resets the chart.
+
 ## Goal adjustment logs
+
+Each user message appended to the session cancels any in-flight adjustment and restarts a 75 ms timer. After that quiet period the plugin rechecks all uncommitted messages in order against the original objective, without waiting for the old response. Superseded requests log `superseded`. The replacement request includes the earlier message IDs again. Manual edits, pausing and goal removal cancel the request and clear the queue.
 
 Each finished adjustment batch appends one JSONL record per request under `$DSH_HOME/plugin/data/goal-verifier/adjustments/`, grouped by session. Use `messageIds` to match messages to the start time, duration in milliseconds, model, goal revision and token usage. Compare the model's `decision` with the actual `outcome`. An explicit `unchanged` differs from `invalid_output`, `timeout` or `request_failed`. Successful edits include `appliedRevision`. Missing `usage` is recorded as `null`. Logs omit message bodies, objectives and model replies.
 

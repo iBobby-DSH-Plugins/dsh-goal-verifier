@@ -1,7 +1,7 @@
 {
   "name": "dsh-goal-verifier",
   "version": "0.2.1",
-  "description": "Three-state post-turn goal verifier (complete / blocked / continue) for DeepSeek Harness: disables update_goal, defers verification while subagents, background jobs, or session schedules are active, and shows a live waiting badge with hover details on the Goal bar.",
+  "description": "Three-state post-turn goal verifier (complete / blocked / continue) for DeepSeek Harness: disables update_goal, defers verification while subagents, background jobs, or session schedules are active, and adds Goal bar wait details plus a Session Panel goal status card with a per-round request chart.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "./icon.svg",
@@ -48,10 +48,14 @@
     "@deepseek-ai/dsh-goal": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-scope": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.4",
     "@deepseek-ai/schemastery": "3.20.0 || 3.20.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.4"
+  },
+  "dependencies": {
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.4",

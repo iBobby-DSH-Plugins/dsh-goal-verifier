@@ -13,6 +13,7 @@ await build({
     'src/driver.ts',
     'src/goal-compaction.ts',
     'src/goal-adjustment.ts',
+    'src/goal-round-requests.ts',
     'src/adjustment-log.ts',
     'src/host-contract.ts',
     'src/objective.ts',

@@ -13,6 +13,7 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { GoalRef, GoalView } from '@deepseek-ai/dsh-goal'
 import type { ContentBlock, GenerateOptions, Message, StreamChunk, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import type SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { ToolDefinition, ToolGuard, ToolsService } from '@deepseek-ai/dsh-tools'
 
 export type { Agent, ContentBlock, GenerateOptions, GoalRef, GoalView, Message, PreStepDecision, Session, SessionEvent, SessionId, StreamChunk, ToolDefinition, ToolGuard, ToolSchema, ToolsService, UserMessage }
@@ -187,6 +188,7 @@ export interface HostContext {
   readonly goals: GoalServiceLike
   readonly sessions: SessionsServiceLike
   readonly llm: LlmServiceLike
+  readonly sessionProjections: SessionProjectionRegistry
   get<K extends keyof OptionalHostServices>(name: K): OptionalHostServices[K] | undefined
   get(name: string): unknown
   on(name: string, listener: (...args: any[]) => any, options?: { prepend?: boolean }): () => void

@@ -4,6 +4,8 @@
  * @module dsh-goal-verifier/protocol
  */
 
+import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
+
 /** Category of an asynchronous source that can automatically wake the session. */
 export type WakeupSourceKind = 'subagent' | 'job' | 'schedule'
 
@@ -144,4 +146,27 @@ export interface VerifierModelConfigResponse {
   readonly config: VerifierModelSelection
   readonly providers: readonly VerifierCatalogProvider[]
   readonly selectedEfforts: VerifierModelEfforts | null
+}
+
+/** Request count for one admitted goal round. */
+export interface GoalRoundRequestPoint {
+  /** Positive admitted goal-round number. */
+  readonly round: number
+  /** Model requests (steps) started during this round. */
+  readonly requests: number
+}
+
+/** Client view of per-goal-round request counts. */
+export interface GoalRoundRequestsProjection {
+  /** Current goal identity, or null when the Session has no current goal. */
+  readonly goalId: string | null
+  /** Ascending request counts for each admitted round of the current goal. */
+  readonly rounds: readonly GoalRoundRequestPoint[]
+}
+
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionMap {
+    /** Per-goal-round request counts; excluded from Session list summaries. */
+    goalRoundRequests: SessionProjectionSummaryExcluded<GoalRoundRequestsProjection>
+  }
 }

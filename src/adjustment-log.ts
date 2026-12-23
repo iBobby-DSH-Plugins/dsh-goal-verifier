@@ -18,7 +18,7 @@ export interface AdjustmentRecord {
   provider?: string
   model?: string
   decision?: 'update' | 'unchanged'
-  outcome: 'updated' | 'unchanged' | 'identical' | 'stale' | 'cancelled' | 'timeout'
+  outcome: 'updated' | 'unchanged' | 'identical' | 'superseded' | 'stale' | 'cancelled' | 'timeout'
     | 'invalid_output' | 'request_failed' | 'edit_failed' | 'no_model'
 }
 

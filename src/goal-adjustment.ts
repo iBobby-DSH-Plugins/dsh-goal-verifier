@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import type { AdjustmentLog, AdjustmentRecord } from './adjustment-log.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import type { Agent, GoalView, HostContext } from './host-contract.js'
@@ -41,12 +42,13 @@ function parseAdjustment(assembler: BlockAssembler): string | undefined {
   return result.objective.trim()
 }
 
-/** Coalesce adjacent human input. A second batch waits for the first edit,
- * then resolves a fresh objective. Manual mutations invalidate the entire queue.
+/** Reconsider all uncommitted messages together when input arrives in flight.
+ * Manual mutations invalidate the entire queue.
  */
 export class GoalAdjustments {
   private pending: { id: string; text: string }[] = []
   private controller?: AbortController
+  private attempt?: AbortController
   private task?: Promise<void>
   private committing = false
 
@@ -61,25 +63,40 @@ export class GoalAdjustments {
     this.pending = []
     this.controller?.abort()
     this.controller = undefined
+    this.attempt = undefined
     this.task = undefined
   }
 
   enqueue(id: string, text: string): void {
     if (!text.trim() || !this.current()) return
     this.pending.push({ id, text })
-    if (this.task) return
+    if (this.task) {
+      this.attempt?.abort()
+      return
+    }
     const controller = this.controller = new AbortController()
     this.task = this.ctx.agents.withoutInitiator(async () => {
       try {
-        await new Promise<void>(resolve => setTimeout(resolve, 75))
         while (!controller.signal.aborted && this.pending.length) {
-          const batch = this.pending.splice(0)
+          // Keep settle() attached to the queue across debounce resets and replacement requests.
+          const attempt = this.attempt = new AbortController()
+          const signal = AbortSignal.any([controller.signal, attempt.signal])
+          try {
+            await delay(75, undefined, { signal })
+          } catch (error) {
+            if (!signal.aborted) throw error
+          }
+          if (signal.aborted) continue
           const goal = this.current()
-          if (!goal) return
-          await this.runBatch(goal, batch, controller.signal)
+          if (!goal) {
+            this.pending = []
+            return
+          }
+          await this.runBatch(goal, this.pending.splice(0), controller.signal, signal)
         }
       } finally {
         if (this.controller === controller) {
+          this.attempt = undefined
           this.task = undefined
           this.controller = undefined
         }
@@ -87,13 +104,17 @@ export class GoalAdjustments {
     })
   }
 
-  private async runBatch(goal: GoalView, batch: { id: string; text: string }[], owner: AbortSignal): Promise<void> {
+  private async runBatch(goal: GoalView, batch: { id: string; text: string }[], owner: AbortSignal, attempt: AbortSignal): Promise<void> {
     const record: AdjustmentRecord = {
       sessionId: this.agent.session.id, messageIds: batch.map(item => item.id),
       goalId: goal.id, revision: goal.revision, startedAt: Date.now(), outcome: 'no_model',
     }
     const assembler = new BlockAssembler()
-    const signal = AbortSignal.any([owner, AbortSignal.timeout(90_000)])
+    const signal = AbortSignal.any([attempt, AbortSignal.timeout(90_000)])
+    // Some adapters ignore cancellation until their next chunk. Never wait for that chunk.
+    let release!: () => void
+    const cancelled = new Promise<void>(resolve => { release = resolve })
+    signal.addEventListener('abort', release, { once: true })
     try {
       const config = this.config()
       const route = resolveVerifierRoute(this.agent, config)
@@ -101,7 +122,11 @@ export class GoalAdjustments {
       record.provider = route.provider
       record.model = route.model
       record.outcome = 'request_failed'
-      await requestAdjustment(this.ctx.llm, route, goal.objective, batch.map(item => item.text), config.maxTokens, signal, assembler)
+      await Promise.race([
+        requestAdjustment(this.ctx.llm, route, goal.objective, batch.map(item => item.text), config.maxTokens, signal, assembler),
+        cancelled,
+      ])
+      signal.throwIfAborted()
       if (assembler.finish.kind === 'error' || assembler.finish.kind === 'aborted') throw new Error('Request failed')
       record.outcome = 'invalid_output'
       const objective = parseAdjustment(assembler)
@@ -126,11 +151,15 @@ export class GoalAdjustments {
       }
     } catch {
       if (owner.aborted) record.outcome = 'cancelled'
-      else {
+      else if (attempt.aborted) {
+        this.pending = batch.concat(this.pending)
+        record.outcome = 'superseded'
+      } else {
         if (signal.aborted) record.outcome = 'timeout'
         this.ctx.logger.warn('goal-verifier: adjustment failed, retaining the current objective')
       }
     } finally {
+      signal.removeEventListener('abort', release)
       this.log.append(record, assembler.usage)
     }
   }

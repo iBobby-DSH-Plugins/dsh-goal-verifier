@@ -16,6 +16,9 @@
  *    settings.models.footer (bottom of Settings -> Models) so users can pick a
  *    dedicated model and optional reasoning effort for post-turn goal
  *    verification instead of always following the current session model.
+ * 4. Adds a "目标状态" section to the official Session Panel showing live goal
+ *    duration, rounds used/limit, and an SVG line chart of model requests per
+ *    admitted goal round.
  * @module dsh-goal-verifier/client
  */
 
@@ -25,6 +28,8 @@ import type {
   GoalVerificationOutcome,
   GoalVerificationRecord,
   GoalVerifierStatusSnapshot,
+  GoalRoundRequestPoint,
+  GoalRoundRequestsProjection,
   VerifierCatalogProvider,
   VerifierModelConfigResponse,
   VerifierModelEfforts,
@@ -39,12 +44,16 @@ interface GoalProjectionValue {
   readonly goal?: {
     readonly id?: string
     readonly phase?: string
+    readonly createdAt?: number
+    readonly updatedAt?: number
+    readonly roundsStarted?: number
+    readonly maxGoalRounds?: number
   } | null
 }
 
 interface DockSlotProps {
   readonly sessionId?: string
-  readonly useProjection?: (key: string) => GoalProjectionValue | null | undefined
+  readonly useProjection?: <T = unknown>(key: string) => T | null | undefined
 }
 
 interface TurnTailSlotProps {
@@ -61,7 +70,12 @@ interface RemoteBusLike {
 interface ClientContext {
   readonly slots: {
     inject(key: string, callback: () => () => void): () => void
-    register(spec: { name: string; id: string; order?: number }, component: React.ComponentType<any>): () => void
+    register(spec: {
+      name: string
+      id: string
+      order?: number
+      label?: string | (() => string)
+    }, component: React.ComponentType<any>): () => void
   }
   get?(name: string): unknown
   effect?(callback: () => () => void, label?: string): () => void
@@ -121,6 +135,16 @@ export const LABELS_ZH = {
   verifyNextActionLabel: '下一步行动',
   verifyModelLabel: '检验模型',
   verifyDurationLabel: '耗时',
+  panelTitle: '目标状态',
+  panelDurationLabel: '持续时间',
+  panelRoundsLabel: '轮数',
+  panelDurationHint: '自目标创建以来的时间；已完成的目标计至完成时',
+  panelChartTitle: '每轮请求数',
+  panelChartEmpty: '暂无轮次数据',
+  panelChartMax: (count: number) => `最高 ${count} 次`,
+  panelChartAria: (rounds: number, maxRequests: number) =>
+    `每轮请求数折线图：共 ${rounds} 轮，单轮最多 ${maxRequests} 次请求`,
+  panelChartPoint: (round: number, requests: number) => `第 ${round} 轮：${requests} 次请求`,
 }
 
 export const LABELS_EN = {
@@ -177,6 +201,16 @@ export const LABELS_EN = {
   verifyNextActionLabel: 'Next action',
   verifyModelLabel: 'Model',
   verifyDurationLabel: 'Duration',
+  panelTitle: 'Goal status',
+  panelDurationLabel: 'Duration',
+  panelRoundsLabel: 'Rounds',
+  panelDurationHint: 'Time since the goal was created; completed goals stop at completion',
+  panelChartTitle: 'Requests per round',
+  panelChartEmpty: 'No rounds yet',
+  panelChartMax: (count: number) => `Max ${count}`,
+  panelChartAria: (rounds: number, maxRequests: number) =>
+    `Line chart of requests per round: ${rounds} rounds, at most ${maxRequests} requests in one round`,
+  panelChartPoint: (round: number, requests: number) => `Round ${round}: ${requests} requests`,
 }
 
 export type Labels = typeof LABELS_ZH
@@ -277,6 +311,27 @@ const STYLE_CSS = [
   '.dgv-divider-panel-heading { font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
   '.dgv-divider-panel-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary, #f3f4f6); }',
   '.dgv-divider-panel-note { margin: 0; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.72)); }',
+  /* Official Session Panel section: goal duration, rounds and per-round request line chart. */
+  '.dgv-goal-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 0 6px 2px; color: var(--dsw-alias-label-primary, #f3f4f6); }',
+  '.dgv-goal-panel-summary { display: flex; flex-direction: column; min-width: 0; }',
+  '.dgv-goal-panel-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; min-height: 28px; padding: 4px 0; box-sizing: border-box; }',
+  '.dgv-goal-panel-row + .dgv-goal-panel-row { border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }',
+  '.dgv-goal-panel-label { flex: none; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
+  '.dgv-goal-panel-value { min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary, #f3f4f6); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }',
+  '.dgv-goal-panel-limit { font-weight: 400; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
+  '.dgv-goal-panel-chart { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }',
+  '.dgv-goal-panel-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }',
+  '.dgv-goal-panel-chart-title { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.78)); }',
+  '.dgv-goal-panel-chart-max { flex: none; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); font-variant-numeric: tabular-nums; }',
+  '.dgv-goal-chart-svg { display: block; width: 100%; height: auto; overflow: visible; color: var(--dsw-alias-brand-primary, #4d6bfe); }',
+  '.dgv-goal-chart-grid { stroke: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); stroke-width: 0.75; }',
+  '.dgv-goal-chart-grid-mid { stroke-dasharray: 2 3; }',
+  '.dgv-goal-chart-axis-label { fill: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); font-size: 10px; font-variant-numeric: tabular-nums; user-select: none; }',
+  '.dgv-goal-chart-area { fill: currentColor; opacity: 0.08; }',
+  '.dgv-goal-chart-line { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }',
+  '.dgv-goal-chart-dot { fill: var(--dsw-alias-bg-layer-1, #ffffff); stroke: currentColor; stroke-width: 1.5; }',
+  '.dgv-goal-chart-dot-latest { fill: currentColor; stroke: none; }',
+  '.dgv-goal-chart-empty { display: flex; align-items: center; justify-content: center; min-height: 72px; margin: 0; box-sizing: border-box; padding: 8px; border: 0.5px dashed var(--dsw-alias-border-l1, rgba(255,255,255,0.12)); border-radius: var(--dsw-radius-sm, 6px); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
 ].join('\n')
 
 let styleRefCount = 0
@@ -705,6 +760,297 @@ export function formatVerificationDuration(startedAt: number, finishedAt: number
   return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
 }
 
+/** Normalized goal facts consumed by the Session Panel section. */
+export interface GoalPanelGoal {
+  readonly id: string
+  readonly phase: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly roundsStarted: number
+  readonly maxGoalRounds: number
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/** Validate the goal projection before showing durable counts in the panel. */
+export function normalizeGoalProjection(projection: GoalProjectionValue | null | undefined): GoalPanelGoal | null {
+  const raw = projection?.goal
+  if (raw === undefined || raw === null) return null
+  if (typeof raw.id !== 'string' || raw.id.length === 0) return null
+  const createdAt = finiteNumber(raw.createdAt)
+  const roundsStarted = nonNegativeInteger(raw.roundsStarted)
+  const maxGoalRounds = positiveInteger(raw.maxGoalRounds)
+  if (createdAt === undefined || roundsStarted === undefined || maxGoalRounds === undefined) return null
+  const rawUpdatedAt = finiteNumber(raw.updatedAt)
+  const updatedAt = rawUpdatedAt !== undefined && rawUpdatedAt >= createdAt ? rawUpdatedAt : createdAt
+  return {
+    id: raw.id,
+    phase: typeof raw.phase === 'string' ? raw.phase : 'active',
+    createdAt,
+    updatedAt,
+    roundsStarted,
+    maxGoalRounds,
+  }
+}
+
+/** Human-readable elapsed time for the goal card (e.g. "<1s", "42s", "2m 7s", "1h 3m"). */
+export function formatGoalDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0s'
+  const totalSeconds = Math.floor(ms / 1000)
+  if (totalSeconds < 1) return '<1s'
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const totalMinutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (totalMinutes < 60) return seconds === 0 ? `${totalMinutes}m` : `${totalMinutes}m ${seconds}s`
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`
+}
+
+/** Completed goals stop at their completion timestamp; every other phase follows the live clock. */
+export function goalDurationMs(goal: GoalPanelGoal, now: number): number {
+  const end = goal.phase === 'complete' ? goal.updatedAt : Math.max(goal.createdAt, Number.isFinite(now) ? now : goal.createdAt)
+  return Math.max(0, end - goal.createdAt)
+}
+
+const EMPTY_GOAL_ROUNDS: readonly GoalRoundRequestPoint[] = []
+
+function normalizeGoalRounds(rounds: readonly GoalRoundRequestPoint[] | undefined): readonly GoalRoundRequestPoint[] {
+  if (!Array.isArray(rounds) || rounds.length === 0) return EMPTY_GOAL_ROUNDS
+  let changed = false
+  const valid: GoalRoundRequestPoint[] = []
+  for (const point of rounds) {
+    const round = positiveInteger(point?.round)
+    const requests = nonNegativeInteger(point?.requests)
+    if (round === undefined || requests === undefined) { changed = true; continue }
+    if (round !== point.round || requests !== point.requests) changed = true
+    valid.push({ round, requests })
+  }
+  if (!changed) return rounds
+  return valid.sort((a, b) => a.round - b.round)
+}
+
+/** One plotted request count in the chart viewBox. */
+export interface GoalRequestChartPoint extends GoalRoundRequestPoint {
+  readonly x: number
+  readonly y: number
+}
+
+/** Precomputed SVG geometry for the per-round request line chart. */
+export interface GoalRequestsChartGeometry {
+  readonly width: number
+  readonly height: number
+  readonly left: number
+  readonly right: number
+  readonly baseline: number
+  readonly points: readonly GoalRequestChartPoint[]
+  readonly linePath: string
+  readonly areaPath: string
+  readonly yTicks: readonly { readonly value: number; readonly y: number; readonly mid: boolean }[]
+  readonly xTicks: readonly { readonly round: number; readonly x: number }[]
+  readonly maxRequests: number
+}
+
+/** Build the chart path, points, ticks and baseline for the current round counts. */
+export function buildGoalRequestsChart(
+  rounds: readonly GoalRoundRequestPoint[],
+  width = 280,
+  height = 116,
+): GoalRequestsChartGeometry {
+  const points = normalizeGoalRounds(rounds)
+  const left = 24
+  const right = 10
+  const top = 10
+  const bottom = 22
+  const plotWidth = Math.max(1, width - left - right)
+  const plotHeight = Math.max(1, height - top - bottom)
+  const baseline = top + plotHeight
+  const maxRequests = points.length === 0 ? 0 : Math.max(...points.map(point => point.requests))
+  const scaleMax = Math.max(1, maxRequests)
+  const plotted: GoalRequestChartPoint[] = points.map((point, index) => ({
+    round: point.round,
+    requests: point.requests,
+    x: points.length === 1 ? left + plotWidth / 2 : left + (plotWidth * index) / (points.length - 1),
+    y: baseline - (point.requests / scaleMax) * plotHeight,
+  }))
+  const linePath = plotted.map((point, index) =>
+    `${index === 0 ? 'M' : 'L'}${point.x.toFixed(1)} ${point.y.toFixed(1)}`,
+  ).join(' ')
+  const first = plotted[0]
+  const last = plotted[plotted.length - 1]
+  const areaPath = plotted.length > 1 && first !== undefined && last !== undefined
+    ? `${linePath} L${last.x.toFixed(1)} ${baseline.toFixed(1)} L${first.x.toFixed(1)} ${baseline.toFixed(1)} Z`
+    : ''
+  const yTicks: { readonly value: number; readonly y: number; readonly mid: boolean }[] = []
+  if (maxRequests === 0) {
+    yTicks.push({ value: 0, y: baseline, mid: false })
+  } else {
+    yTicks.push({ value: maxRequests, y: top, mid: false })
+    const mid = Math.ceil(maxRequests / 2)
+    if (mid > 0 && mid < maxRequests) {
+      yTicks.push({ value: mid, y: baseline - (mid / scaleMax) * plotHeight, mid: true })
+    }
+    yTicks.push({ value: 0, y: baseline, mid: false })
+  }
+  const tickIndexes = new Set<number>()
+  if (plotted.length <= 6) {
+    for (let index = 0; index < plotted.length; index += 1) tickIndexes.add(index)
+  } else {
+    for (let step = 0; step < 5; step += 1) {
+      tickIndexes.add(Math.round((step * (plotted.length - 1)) / 4))
+    }
+    tickIndexes.add(0)
+    tickIndexes.add(plotted.length - 1)
+  }
+  const xTicks = [...tickIndexes].sort((a, b) => a - b).flatMap((index) => {
+    const point = plotted[index]
+    return point === undefined ? [] : [{ round: point.round, x: point.x }]
+  })
+  return { width, height, left, right, baseline, points: plotted, linePath, areaPath, yTicks, xTicks, maxRequests }
+}
+
+/** SVG line chart of requests per goal round with theme-token styling and an accessible label. */
+export function GoalRequestsChart({
+  rounds,
+  labels,
+}: {
+  readonly rounds: readonly GoalRoundRequestPoint[]
+  readonly labels: Labels
+}) {
+  const geometry = buildGoalRequestsChart(rounds)
+  const pointCount = geometry.points.length
+  if (pointCount === 0) return <p className="dgv-goal-chart-empty">{labels.panelChartEmpty}</p>
+  const lastIndex = pointCount - 1
+  return (
+    <svg
+      className="dgv-goal-chart-svg"
+      viewBox={`0 0 ${geometry.width} ${geometry.height}`}
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label={labels.panelChartAria(pointCount, geometry.maxRequests)}
+      data-goal-verifier-chart
+    >
+      {geometry.yTicks.map((tick) => (
+        <g key={`y:${tick.value}:${tick.mid ? 'm' : 'e'}`}>
+          <line
+            className={tick.mid ? 'dgv-goal-chart-grid dgv-goal-chart-grid-mid' : 'dgv-goal-chart-grid'}
+            x1={geometry.left}
+            x2={geometry.width - geometry.right}
+            y1={tick.y}
+            y2={tick.y}
+          />
+          <text className="dgv-goal-chart-axis-label" x={geometry.left - 5} y={tick.y} textAnchor="end" dominantBaseline="middle">
+            {tick.value}
+          </text>
+        </g>
+      ))}
+      {geometry.areaPath !== '' ? <path className="dgv-goal-chart-area" d={geometry.areaPath} /> : null}
+      <path className="dgv-goal-chart-line" d={geometry.linePath} />
+      {geometry.points.map((point, index) => (
+        <circle
+          key={`${point.round}:${index}`}
+          className={index === lastIndex ? 'dgv-goal-chart-dot dgv-goal-chart-dot-latest' : 'dgv-goal-chart-dot'}
+          cx={point.x}
+          cy={point.y}
+          r={index === lastIndex ? 2.8 : 2}
+        >
+          <title>{labels.panelChartPoint(point.round, point.requests)}</title>
+        </circle>
+      ))}
+      {geometry.xTicks.map((tick, index) => (
+        <text
+          key={`x:${tick.round}:${index}`}
+          className="dgv-goal-chart-axis-label"
+          x={tick.x}
+          y={geometry.height - 4}
+          textAnchor="middle"
+        >
+          {tick.round}
+        </text>
+      ))}
+    </svg>
+  )
+}
+
+/** Pure presentational goal-status section body for the official Session Panel. */
+export function GoalStatusPanelView({
+  labels,
+  goal,
+  rounds,
+  now,
+}: {
+  readonly labels: Labels
+  readonly goal: GoalPanelGoal
+  readonly rounds: readonly GoalRoundRequestPoint[]
+  readonly now: number
+}) {
+  const visibleRounds = normalizeGoalRounds(rounds)
+  const duration = formatGoalDuration(goalDurationMs(goal, now))
+  const maxRequests = visibleRounds.length === 0 ? 0 : Math.max(...visibleRounds.map(point => point.requests))
+  return (
+    <div className="dgv-goal-panel" data-goal-verifier-panel data-goal-phase={goal.phase}>
+      <div className="dgv-goal-panel-summary">
+        <div className="dgv-goal-panel-row" data-goal-verifier-metric="duration">
+          <span className="dgv-goal-panel-label">{labels.panelDurationLabel}</span>
+          <span className="dgv-goal-panel-value" title={labels.panelDurationHint}>{duration}</span>
+        </div>
+        <div className="dgv-goal-panel-row" data-goal-verifier-metric="rounds">
+          <span className="dgv-goal-panel-label">{labels.panelRoundsLabel}</span>
+          <span className="dgv-goal-panel-value">
+            {goal.roundsStarted}
+            <span className="dgv-goal-panel-limit">{` / ${goal.maxGoalRounds}`}</span>
+          </span>
+        </div>
+      </div>
+      <div className="dgv-goal-panel-chart">
+        <div className="dgv-goal-panel-chart-head">
+          <h3 className="dgv-goal-panel-chart-title">{labels.panelChartTitle}</h3>
+          {visibleRounds.length > 0 ? (
+            <span className="dgv-goal-panel-chart-max">{labels.panelChartMax(maxRequests)}</span>
+          ) : null}
+        </div>
+        <GoalRequestsChart rounds={visibleRounds} labels={labels} />
+      </div>
+    </div>
+  )
+}
+
+interface SessionPanelSectionSlotProps extends DockSlotProps {
+  readonly presentation?: 'docked' | 'overlay'
+  readonly dismissOverlay?: () => void
+}
+
+/** Session Panel section: live goal duration, round count, and per-round request line chart. */
+export function GoalStatusPanelSection({ useProjection }: SessionPanelSectionSlotProps) {
+  const labels = useActiveLabels()
+  const goalProjection = useProjection ? useProjection<GoalProjectionValue>('goal') : undefined
+  const requestsProjection = useProjection ? useProjection<GoalRoundRequestsProjection>('goalRoundRequests') : undefined
+  const goal = normalizeGoalProjection(goalProjection)
+  const [now, setNow] = useState(() => Date.now())
+  const goalId = goal?.id
+  const phase = goal?.phase
+  useEffect(() => {
+    if (goalId === undefined) return
+    setNow(Date.now())
+    if (phase === 'complete') return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [goalId, phase])
+  if (goal === null) return null
+  const rounds = requestsProjection?.goalId === goal.id ? requestsProjection.rounds : EMPTY_GOAL_ROUNDS
+  return <GoalStatusPanelView labels={labels} goal={goal} rounds={rounds} now={now} />
+}
+
 function GoalMarkerIcon() {
   return (
     <svg
@@ -898,7 +1244,7 @@ export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotP
   const snapshot = useSessionStatus(sessionId)
   const [portalTarget, setPortalTarget] = useState<HTMLSpanElement | null>(null)
 
-  const projection = useProjection ? useProjection('goal') : undefined
+  const projection = useProjection ? useProjection<GoalProjectionValue>('goal') : undefined
   const projectedActive = projection?.goal?.phase === 'active'
 
   const shouldShow = snapshot !== null
@@ -1373,4 +1719,11 @@ export function apply(ctx: ClientContext): void {
     id: 'goal-verifier-model',
     order: 10,
   }, GoalVerifierModelCard))
+
+  ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
+    name: 'conversation.session.panel.section',
+    id: 'goal-verifier-goal-status',
+    order: 20,
+    label: () => readActiveLabels().panelTitle,
+  }, GoalStatusPanelSection))
 }

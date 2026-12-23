@@ -30,6 +30,7 @@ import type {
 } from './protocol.js'
 import { DEFAULT_VERIFIER_CONFIG } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
+import { goalRoundRequestsProjectionDefinition } from './goal-round-requests.js'
 
 import { jsonResponse, queryParam, readJsonBody } from './http.js'
 
@@ -37,6 +38,7 @@ export { CREATE_GOAL_DESCRIPTION, GET_GOAL_DESCRIPTION, installGoalToolMask } fr
 export { createWaitSourcesTracker, compactLabel } from './wait-sources.js'
 export { DEFAULT_VERIFIER_CONFIG, escapeGoalPromptText, parseVerifierOutput, renderGoalContinuationPrompt, renderVerifierPrompt, resolveVerifierRoute, runGoalVerifier } from './verifier.js'
 export { installGoalVerifierDriver } from './driver.js'
+export { goalRoundRequestsProjectionDefinition } from './goal-round-requests.js'
 export {
   dshHome,
   modelConfigStorePath,
@@ -59,6 +61,8 @@ export type { GoalVerifierDriverHandle, GoalVerifierDriverOptions } from './driv
 export type {
   GoalVerificationOutcome,
   GoalVerificationRecord,
+  GoalRoundRequestPoint,
+  GoalRoundRequestsProjection,
   GoalVerifierPhase,
   GoalVerifierStatusSnapshot,
   VerifierCatalogModel,
@@ -75,7 +79,7 @@ export type {
 } from './protocol.js'
 
 export const name = 'goal-verifier'
-export const inject = ['agents', 'goals', 'sessions', 'llm', 'systemPrompt']
+export const inject = ['agents', 'goals', 'sessions', 'llm', 'systemPrompt', 'sessionProjections']
 
 export interface Config {
   /** Optional provider override for verifier calls; empty reuses the session model. */
@@ -201,7 +205,9 @@ async function resolveRouteEfforts(
   }
 }
 
-export function apply(ctx: HostContext, config?: Config): void {
+export async function apply(ctx: HostContext, config?: Config): Promise<void> {
+  await ctx.sessionProjections.register(goalRoundRequestsProjectionDefinition)
+
   // Keep the real DSH session for ownership, cancellation and accounting.
   // pi-ai honors an explicit OpenCode routing header over the session default.
   ctx.on('llm-pi-ai/request-headers', (
