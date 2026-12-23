@@ -4,6 +4,7 @@
 declare const __PROMPT_CREATE_GOAL_DESCRIPTION__: string
 declare const __PROMPT_GET_GOAL_DESCRIPTION__: string
 declare const __PROMPT_GOAL_CHECKPOINT__: string
+declare const __PROMPT_GOAL_CONTINUATION_HANDOFF__: string
 declare const __PROMPT_GOAL_CONTINUATION_RESUME__: string
 declare const __PROMPT_GOAL_EXECUTION__: string
 declare const __PROMPT_GOAL_EXECUTION_REPLACEMENT__: string

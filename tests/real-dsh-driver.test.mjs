@@ -300,6 +300,8 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     const round1Req = adapter.requests.filter(r => r.purpose !== 'goal-verifier')[2]
     const round1Text = round1Req.messages.flatMap(m => m.content).filter(b => b.type === 'text').map(b => b.text).join('\n')
     assert.match(round1Text, /执行回归测试并核对结果/)
+    assert.match(round1Text, /Continue working toward the full objective from the verified progress so far\./)
+    assert.doesNotMatch(round1Text, /Begin the active goal|Resume the full objective/)
     const [firstReview, secondReview] = adapter.requests.filter(r => r.purpose === 'goal-verifier')
     assert.equal(secondReview.system, firstReview.system)
     const firstInput = firstReview.messages[0].content[0].text
@@ -1053,6 +1055,8 @@ describe('goal turn-end context pressure', () => {
     assert.match(requestText(review), /old final answer/)
     assert.doesNotMatch(requestText(review), /sensitive raw result/)
     assert.equal(requestText(next).match(/finish checks/g).length, 1)
+    assert.match(requestText(next), /<goal_execution>\nContinue working toward the full objective from the verified progress so far\.\n<\/goal_execution>/)
+    assert.doesNotMatch(requestText(next), /Resume the full objective|Begin the active goal/)
     assert.equal(objectives(next).length, 1)
     assert.doesNotMatch(requestText(next), /old final answer|sensitive raw result|private work evidence|Round:/)
     assert.equal(next.messages.some(m => m.role === 'tool' || m.role === 'assistant'), false)

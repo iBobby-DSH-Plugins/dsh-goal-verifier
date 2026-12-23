@@ -57,6 +57,8 @@ interface DockSlotProps {
 }
 
 interface TurnTailSlotProps {
+  readonly t: ChatNodeProps['t']
+  readonly ctx: ClientContext
   readonly sessionId?: string
   readonly turn?: {
     readonly turn?: number
@@ -67,12 +69,31 @@ interface RemoteBusLike {
   $on?(event: string, listener: () => void): () => void
 }
 
+interface ChatNodeProps {
+  sessionId: string
+  node: { data: { seq: number; source?: { kind?: string; goalId?: string; revision?: number } } }
+  t: (key: string, ...args: unknown[]) => string
+}
+
+interface ChatEntry {
+  component: React.ComponentType<ChatNodeProps>
+  options: { key?: string; priority?: number }
+  locale?: string
+  inject?: (sessionId: string) => unknown
+}
+
 interface ClientContext {
   readonly slots: {
     inject(key: string, callback: () => () => void): () => void
+    entries?(name: string): readonly ChatEntry[]
+    subscribe?(name: string, update: () => void): () => void
     register(spec: {
       name: string
-      id: string
+      id?: string
+      key?: string
+      priority?: number
+      locale?: string
+      inject?: ChatEntry['inject']
       order?: number
       label?: string | (() => string)
     }, component: React.ComponentType<any>): () => void
@@ -132,6 +153,7 @@ export const LABELS_ZH = {
   verifyFailed: '目标校验失败',
   verifyRunningDetail: '正在根据当前对话与工具证据校验目标完成情况…',
   verifyReasonLabel: '校验说明',
+  verifyHandoffLabel: '续轮提示词',
   verifyNextActionLabel: '下一步行动',
   verifyModelLabel: '检验模型',
   verifyDurationLabel: '耗时',
@@ -198,6 +220,7 @@ export const LABELS_EN = {
   verifyFailed: 'Goal verification failed',
   verifyRunningDetail: 'Evaluating goal completion against the conversation and tool evidence…',
   verifyReasonLabel: 'Reason',
+  verifyHandoffLabel: 'Continuation prompt',
   verifyNextActionLabel: 'Next action',
   verifyModelLabel: 'Model',
   verifyDurationLabel: 'Duration',
@@ -310,6 +333,7 @@ const STYLE_CSS = [
   '.dgv-divider-panel-section { display: flex; flex-direction: column; gap: 2px; }',
   '.dgv-divider-panel-heading { font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
   '.dgv-divider-panel-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary, #f3f4f6); }',
+  '[data-goal-verifier-handoff] .dgv-divider-panel-text { max-height: min(40vh, 360px); overflow-y: auto; user-select: text; }',
   '.dgv-divider-panel-note { margin: 0; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.72)); }',
   /* Official Session Panel section: goal duration, rounds and per-round request line chart. */
   '.dgv-goal-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 0 6px 2px; color: var(--dsw-alias-label-primary, #f3f4f6); }',
@@ -679,6 +703,11 @@ function sameTurnVerifications(
       || a.model !== b.model
       || a.reasoningEffort !== b.reasoningEffort
       || a.reason !== b.reason
+      || a.compacting !== b.compacting
+      || JSON.stringify(a.compactions) !== JSON.stringify(b.compactions)
+      || a.handoffRows?.trigger !== b.handoffRows?.trigger
+      || a.handoffRows?.checkpoint !== b.handoffRows?.checkpoint
+      || a.continuationPrompt !== b.continuationPrompt
       || a.nextAction !== b.nextAction
       || a.startedAt !== b.startedAt
       || a.finishedAt !== b.finishedAt) {
@@ -693,9 +722,9 @@ function selectTurnVerifications(
   turnNumber: number | undefined,
 ): readonly GoalVerificationRecord[] {
   if (snapshot === null || turnNumber === undefined || turnNumber <= 0) return EMPTY_VERIFICATIONS
-  const list = snapshot.verifications
+  const list: readonly GoalVerificationRecord[] = snapshot.verifications
   if (!Array.isArray(list) || list.length === 0) return EMPTY_VERIFICATIONS
-  const matched = list.filter(record => record.turn === turnNumber)
+  const matched = list.filter((record: GoalVerificationRecord) => record.turn === turnNumber || record.compactions?.some(item => item.turn === turnNumber))
   return matched.length === 0 ? EMPTY_VERIFICATIONS : matched
 }
 
@@ -1106,7 +1135,7 @@ export function GoalVerificationDividerItem({
   const statusText = outcomeLabelFor(record.outcome, labels)
   const routeText = formatVerificationRoute(record)
   const durationText = formatVerificationDuration(record.startedAt, record.finishedAt)
-  const hasDetails = running || Boolean(record.reason || record.nextAction || routeText || durationText)
+  const hasDetails = running || Boolean(record.reason || record.continuationPrompt || record.nextAction || routeText || durationText)
 
   const inner = (
     <>
@@ -1180,7 +1209,12 @@ export function GoalVerificationDividerItem({
             </div>
           ) : null}
 
-          {record.outcome === 'incomplete' && record.nextAction ? (
+          {record.outcome === 'incomplete' && record.continuationPrompt && !record.handoffRows ? (
+            <div className="dgv-divider-panel-section" data-goal-verifier-handoff>
+              <span className="dgv-divider-panel-heading">{labels.verifyHandoffLabel}</span>
+              <p className="dgv-divider-panel-text">{record.continuationPrompt}</p>
+            </div>
+          ) : record.outcome === 'incomplete' && record.nextAction ? (
             <div className="dgv-divider-panel-section">
               <span className="dgv-divider-panel-heading">{labels.verifyNextActionLabel}</span>
               <p className="dgv-divider-panel-text">{record.nextAction}</p>
@@ -1192,13 +1226,51 @@ export function GoalVerificationDividerItem({
   )
 }
 
+interface SummarySidebar {
+  openContent(kind: string, props: { summaryMarkdown: string }, options: { key: string }): void
+}
+
+/** Use DSH's own progress and completed rows. The private summary has no
+ * session event, so load it on click using its actual review and turn. */
+function NativeSummary({ ctx, sessionId, t, turn, record }: {
+  ctx: ClientContext; sessionId: string; t: ChatNodeProps['t']; turn: number; record: GoalVerificationRecord
+}) {
+  const Native = ctx.slots.entries?.('conversation.chat.node')
+    .find(entry => entry.options.key === 'compaction' && !entry.options.priority)?.component
+  const sidebar = ctx.get?.('sidebarRight') as SummarySidebar | undefined
+  const openCompaction = useCallback(async (_seq: number, signal: AbortSignal) => {
+    if (!sidebar) return null
+    const query = new URLSearchParams({ session: sessionId, record: record.id, turn: String(turn) })
+    const response = await fetch(resolveApiUrl('/api/goal-verifier/summary?' + query), { signal })
+    if (!response.ok) return t('message.compaction.readFailed')
+    const { text } = await response.json()
+    if (typeof text !== 'string' || !text) return t('message.compaction.notFound')
+    if (!signal.aborted) sidebar.openContent('compaction-summary', { summaryMarkdown: text }, {
+      key: JSON.stringify(['goal-summary', sessionId, record.id, turn]),
+    })
+    return null
+  }, [sidebar, sessionId, record.id, turn, t])
+  if (!Native) return null
+  const summary = record.compactions?.find(item => item.turn === turn)
+  // Negative local keys cannot collide with real event sequences.
+  const data = summary ? {
+    kind: 'compaction', seq: -turn, summaryEventSeq: -turn,
+    shadowedItemCount: summary.items ?? null, shadowedTokenCount: summary.tokens ?? null,
+  } : { kind: 'compaction-progress', seq: -turn, status: 'running' }
+  return <div data-goal-compaction>
+    <Native {...{ sessionId, node: { data }, t, openCompaction, useCompactionPreview: () => Boolean(sidebar) }} />
+  </div>
+}
+
 /** Pure presentational wrapper rendering all verification dividers anchored to one Turn. */
 export function GoalVerificationTurnList({
   turn,
   records,
   labels,
   defaultExpanded = false,
+  compaction,
 }: {
+  readonly compaction?: React.ReactNode
   readonly turn: number
   readonly records: readonly GoalVerificationRecord[]
   readonly labels: Labels
@@ -1207,7 +1279,8 @@ export function GoalVerificationTurnList({
   if (records.length === 0) return null
   return (
     <div className="dgv-turn-dividers" data-goal-verifier-turn={turn}>
-      {records.map(record => (
+      {compaction}
+      {records.filter(record => record.turn === turn && !record.compacting).map(record => (
         <GoalVerificationDividerItem
           key={record.id}
           record={record}
@@ -1220,7 +1293,7 @@ export function GoalVerificationTurnList({
 }
 
 /** Session-scoped conversation.chat.turnTail entry rendering post-turn verification dividers. */
-export function GoalVerifierTurnDivider({ sessionId, turn }: TurnTailSlotProps) {
+export function GoalVerifierTurnDivider({ sessionId, turn, ctx, t }: TurnTailSlotProps) {
   const turnNumber = typeof turn?.turn === 'number' && Number.isSafeInteger(turn.turn) && turn.turn > 0
     ? turn.turn
     : undefined
@@ -1234,7 +1307,10 @@ export function GoalVerifierTurnDivider({ sessionId, turn }: TurnTailSlotProps) 
   }, [hasRecords])
 
   if (!hasRecords || turnNumber === undefined) return null
-  return <GoalVerificationTurnList turn={turnNumber} records={records} labels={labels} />
+  const record = records.find(item => item.compactions?.some(summary => summary.turn === turnNumber))
+    ?? records.find(item => item.compacting)
+  return <GoalVerificationTurnList turn={turnNumber} records={records} labels={labels}
+    compaction={record && sessionId && <NativeSummary ctx={ctx} sessionId={sessionId} t={t} turn={turnNumber} record={record} />} />
 }
 
 /** Session-scoped dock controller: subscribes to Host SSE and portals badge into GoalBar. */
@@ -1697,9 +1773,62 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
   }
 }
 
+export function handoffForRow(
+  records: readonly GoalVerificationRecord[] | undefined, key: 'compaction' | 'turn-trigger', data: ChatNodeProps['node']['data'],
+) {
+  if (!Number.isSafeInteger(data.seq)) return
+  return records?.find(record => record.outcome === 'incomplete' && record.continuationPrompt && (
+    key === 'compaction' ? record.handoffRows?.checkpoint === data.seq
+      : record.handoffRows?.trigger === data.seq && data.source?.kind === 'goal'
+        && data.source.goalId === record.goalId && data.source.revision === record.revision
+  ))
+}
+
+// Decorate only the two committed rows of a handoff. Keep the native controls,
+// translations, compaction preview and actual model-facing messages intact.
+function registerHandoffRows(slots: ClientContext['slots']): void {
+  const name = 'conversation.chat.node'
+  if (!slots.entries || !slots.subscribe) return
+  for (const key of ['turn-trigger', 'compaction'] as const) {
+    slots.inject(name, () => {
+      let native: ChatEntry | undefined
+      let remove: (() => void) | undefined
+      function sync() {
+        const entry = slots.entries!(name).find(item => item.options.key === key && !item.options.priority)
+        if (native === entry) return
+        native = entry
+        remove?.()
+        remove = undefined
+        if (!entry) return
+        const Native = entry.component
+        remove = slots.register({ name, key, priority: -10, locale: entry.locale, inject: entry.inject },
+          function GoalRow(props: ChatNodeProps) {
+            const { sessionId, node, t } = props
+            const subscribe = useCallback((notify: () => void) => subscribeSessionStatus(sessionId, notify), [sessionId])
+            const record = React.useSyncExternalStore(subscribe,
+              () => handoffForRow(getSessionStatusSnapshot(sessionId)?.verifications, key, node.data),
+              () => undefined)
+            const labels = useActiveLabels()
+            if (!record?.continuationPrompt) return <Native {...props} />
+            // The real replacement belongs to this handoff. Its UI already
+            // appears in the preceding turn and the continuing-goal card.
+            if (key === 'compaction') return null
+            const data = { ...node.data, content: [{ type: 'text', text: record.continuationPrompt }] }
+            return <Native {...props} node={{ ...node, data }}
+              t={(id, ...args) => id === 'message.trigger.explanation' ? labels.verifyHandoffLabel : t(id, ...args)} />
+          })
+      }
+      const unsubscribe = slots.subscribe!(name, sync)
+      sync()
+      return () => { unsubscribe(); remove?.() }
+    })
+  }
+}
+
 export const inject = ['slots']
 
 export function apply(ctx: ClientContext): void {
+  registerHandoffRows(ctx.slots)
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'goal-verifier-status',
@@ -1709,8 +1838,9 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
     name: 'conversation.chat.turnTail',
     id: 'goal-verifier-turn-divider',
+    locale: 'chat',
     order: 99,
-  }, GoalVerifierTurnDivider))
+  }, (props: Omit<TurnTailSlotProps, 'ctx'>) => <GoalVerifierTurnDivider {...props} ctx={ctx} />))
 
   const remoteBus = ctx.get?.('remote') as RemoteBusLike | undefined
   const GoalVerifierModelCard = createGoalVerifierModelCard(remoteBus)

@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { compactCheckpointSource, CompactionId } from '@deepseek-ai/dsh-compaction'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { GoalVerificationRecord, SummaryMetadata } from './protocol.js'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import { agentService } from './host-contract.js'
 import type { Agent, GenerateOptions, HostContext, Session } from './host-contract.js'
@@ -61,13 +62,56 @@ export async function summarizeGoalWork(ctx: HostContext, agent: Agent, signal: 
   return text
 }
 
-export interface Handoff { provider: string; model: string; continuationPrompt: string }
+/** Older reviews stored only the reason. Match the atomic pre-step replacement
+ * to the next turn's Goal notification, never a mid-turn or manual summary. */
+export function recoverHandoffs(
+  events: ReturnType<Session['snapshotEvents']>, records: readonly GoalVerificationRecord[],
+) {
+  const found = new Map<string, { continuationPrompt: string; handoffRows: { checkpoint: number; trigger: number } }>()
+  const byTurn = new Map(records.filter(r => r.outcome === 'incomplete').map(r => [r.turn, r]))
+  for (const [i, event] of events.entries()) {
+    if (event.type !== 'turn/start') continue
+    const turn = event.data.turn
+    const record = byTurn.get(turn - 1)
+    if (!record || record.handoffRows || record.nextAction) continue
+    for (let j = i + 1; j < events.length; j++) {
+      const start = events[j]
+      if (start?.type === 'step/start' || start?.type === 'turn/end') break
+      if (start?.type !== 'compaction/start' || start.data.turn !== turn) continue
+      const summary = events[j + 1], checkpoint = events[j + 2], end = events[j + 3]
+      const id = start.data.compactionId
+      if (summary?.type !== 'compaction/summary' || summary.data.compactionId !== id
+        || summary.data.provider !== record.provider || summary.data.model !== record.model
+        || checkpoint?.type !== 'user/message' || checkpoint.data.source.kind !== 'compact-checkpoint'
+        || checkpoint.data.source.compactionId !== id || end?.type !== 'compaction/end'
+        || end.data.compactionId !== id || end.data.turn !== turn) break
+      const block = checkpoint.data.content[0]
+      if (block?.type !== 'text' || !block.text.trim() || summary.data.summary[0]?.type !== 'text'
+        || summary.data.summary[0].text !== block.text) break
+      for (let k = j + 4; k < events.length; k++) {
+        const next = events[k]
+        if (next?.type === 'assistant/message' || next?.type === 'turn/end' || next?.type === 'compaction/start') break
+        if (next?.type !== 'user/message' || next.data.source.kind !== 'goal') continue
+        const source = next.data.source
+        if (source.goalId === record.goalId && source.revision === record.revision && source.round > 0
+          && (!record.continuationPrompt || record.continuationPrompt === block.text)) {
+          found.set(record.id, { continuationPrompt: block.text, handoffRows: { checkpoint: checkpoint.seq, trigger: next.seq } })
+        }
+        break
+      }
+      break
+    }
+  }
+  return found
+}
+
+export interface Handoff { recordId: string; provider: string; model: string; continuationPrompt: string }
 
 /** One atomic DSH replacement, only after admission of a verified continuation.
  * Publish the reviewer's handoff, never the private work summary. The original
  * events remain in the log. The compaction marker re-arms DSH context providers.
  */
-export function commitHandoff(ctx: HostContext, session: Session, turn: number, handoff: Handoff): void {
+export function commitHandoff(ctx: HostContext, session: Session, turn: number, handoff: Handoff): number | undefined {
   const nodes = session.surface.nodes
   const first = nodes[0] !== undefined && session.eventAt(nodes[0])?.type === 'system/message' ? 1 : 0
   const shadowedSeqs = nodes.slice(first)
@@ -83,7 +127,7 @@ export function commitHandoff(ctx: HostContext, session: Session, turn: number, 
   const shadowedTokenCount = ctx.get('tokenMeter')?.measure(session).nodes.slice(first)
     .reduce((sum, node) => sum + node.tokens, 0) ?? 0
   const offset = Number(session.seq)
-  session.append([
+  const committed = session.append([
     ['compaction/start', lifecycle],
     ['compaction/summary', {
       compactionId, provider: handoff.provider, model: handoff.model,
@@ -95,6 +139,7 @@ export function commitHandoff(ctx: HostContext, session: Session, turn: number, 
     }],
     ['compaction/end', lifecycle],
   ])
+  return committed[2]?.seq
 }
 
 /** A user follow-up or native wake-up can start another turn before the
@@ -103,13 +148,20 @@ export function commitHandoff(ctx: HostContext, session: Session, turn: number, 
  */
 export class PendingSummaries {
   private abort = new AbortController()
-  private readonly work = new Map<number, Promise<{ turn: number; text: string } | { error: unknown }>>()
+  private readonly work = new Map<number, Promise<(SummaryMetadata & { text: string }) | { error: unknown }>>()
 
   capture(ctx: HostContext, agent: Agent, turn: number): void {
     if (this.work.has(turn)) return
     const signal = this.abort.signal
+    const session = agent.session
+    const nodes = session.surface.nodes
+    const first = nodes[0] !== undefined && session.eventAt(nodes[0])?.type === 'system/message' ? 1 : 0
+    const last = nodes.at(-1)
+    const end = last !== undefined && session.eventAt(last)?.type === 'assistant/message' ? nodes.length - 1 : nodes.length
+    const items = Math.max(0, end - first)
+    const tokens = ctx.get('tokenMeter')?.measure(session).nodes.slice(first, end).reduce((sum, node) => sum + node.tokens, 0)
     const result = ctx.agents.withoutInitiator(() => summarizeGoalWork(ctx, agent, signal))
-    this.work.set(turn, result.then(text => ({ turn, text }), (error: unknown) => ({ error })))
+    this.work.set(turn, result.then(text => ({ turn, text, items, tokens }), (error: unknown) => ({ error })))
   }
 
   async collect() {

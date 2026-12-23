@@ -95,11 +95,21 @@ function sanitizeRecord(raw: unknown, normalizeRunning: boolean): GoalVerificati
   const model = clampText(r.model)
   const reasoningEffort = clampText(r.reasoningEffort)
   const reason = typeof r.reason === 'string' ? r.reason.trim() : undefined
+  const continuationPrompt = outcome === 'incomplete' && typeof r.continuationPrompt === 'string'
+    ? r.continuationPrompt.trim() : undefined
   const nextAction = outcome === 'incomplete' && typeof r.nextAction === 'string' ? r.nextAction.trim() : undefined
+  const rows = r.handoffRows as GoalVerificationRecord['handoffRows']
+  const handoffRows = continuationPrompt && rows && Number.isSafeInteger(rows.checkpoint)
+    && Number.isSafeInteger(rows.trigger) && rows.checkpoint >= 0 && rows.trigger > rows.checkpoint
+    ? { checkpoint: rows.checkpoint, trigger: rows.trigger } : undefined
   const workSummaries = Array.isArray(r.workSummaries) ? r.workSummaries.flatMap(item =>
     item && Number.isSafeInteger(item.turn) && item.turn > 0 && item.turn <= turn
       && typeof item.text === 'string' && item.text.trim()
-      ? [{ turn: Number(item.turn), text: String(item.text).trim() }] : []) : []
+      ? [{
+          turn: Number(item.turn), text: String(item.text).trim(),
+          ...Number.isSafeInteger(item.items) && item.items >= 0 ? { items: item.items } : {},
+          ...Number.isSafeInteger(item.tokens) && item.tokens >= 0 ? { tokens: item.tokens } : {},
+        }] : []) : []
   const rawFinished = r.finishedAt
   const finishedAt = outcome === 'running'
     ? undefined
@@ -118,7 +128,9 @@ function sanitizeRecord(raw: unknown, normalizeRunning: boolean): GoalVerificati
     ...model ? { model } : {},
     ...reasoningEffort ? { reasoningEffort } : {},
     ...reason ? { reason } : {},
+    ...handoffRows ? { handoffRows } : {},
     ...workSummaries.length ? { workSummaries } : {},
+    ...continuationPrompt ? { continuationPrompt } : {},
     ...nextAction ? { nextAction } : {},
     startedAt,
     ...finishedAt !== undefined ? { finishedAt } : {},

@@ -24,6 +24,8 @@ Try the command below. Use `/goal pause` to pause, `/goal resume` to resume and 
 
 ![Verifier accepts the calendar headings](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
+Click “Context compacted” before the goal review to open the work summary in the DSH sidebar. Expand “Continuing goal” to read the verifier’s continuation prompt. The main model resumes with the handoff and current objective. The work summary stays out of its next request.
+
 Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Settings → Models. With dsh-codex, disable native compaction or choose a compaction model that returns text.
 
 ## Goal status in the Session panel

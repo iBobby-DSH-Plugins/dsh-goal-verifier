@@ -6,6 +6,12 @@
 
 import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
 
+export interface SummaryMetadata {
+  readonly turn: number
+  readonly items?: number
+  readonly tokens?: number
+}
+
 /** Category of an asynchronous source that can automatically wake the session. */
 export type WakeupSourceKind = 'subagent' | 'job' | 'schedule'
 
@@ -65,8 +71,15 @@ export interface GoalVerificationRecord {
   readonly reasoningEffort?: string
   /** Evidence-based reason, blocker explanation, or failure message once settled. */
   readonly reason?: string
+  /** Verifier-generated handoff for display only, never replayed as review evidence. */
+  readonly continuationPrompt?: string
+  /** Exact Session rows for the applied handoff. */
+  readonly handoffRows?: { readonly checkpoint: number; readonly trigger: number }
+  /** Public summary metadata only. */
+  readonly compactions?: readonly SummaryMetadata[]
+  readonly compacting?: boolean
   /** Private work evidence. Removed from public status snapshots. */
-  readonly workSummaries?: readonly { readonly turn: number; readonly text: string }[]
+  readonly workSummaries?: readonly (SummaryMetadata & { readonly text: string })[]
   /** Legacy display field for stored reviews from previous releases. */
   readonly nextAction?: string
   /** Epoch milliseconds when verification started. */

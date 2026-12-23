@@ -24,6 +24,8 @@ https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier.git
 
 ![校验器确认日历标题满足目标](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
+点击目标校验前的「上下文已压缩」，可在 DSH 侧栏查看交给校验器的工作摘要。展开「继续执行目标」可查看校验器生成的续轮提示词。主模型继续工作时只接收续轮提示词和当前目标，不会收到原始工作摘要。
+
 校验会额外调用模型，默认跟随会话模型。可在「设置 → 模型 → 目标检验模型」单独指定。使用 dsh-codex 时请关闭原生压缩，或另选能返回文本摘要的压缩模型。
 
 ## 会话面板目标状态

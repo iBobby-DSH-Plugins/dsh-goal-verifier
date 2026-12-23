@@ -42,7 +42,7 @@ import type {
 } from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
 import { agentService } from './host-contract.js'
-import { commitHandoff, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
+import { recoverHandoffs, commitHandoff, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
 import { AdjustmentLog } from './adjustment-log.js'
 import { GoalAdjustments } from './goal-adjustment.js'
@@ -61,6 +61,7 @@ interface RoundIdentity {
 }
 
 interface RoundAttempt extends RoundIdentity {
+  checkpoint?: number
   readonly handoff?: Handoff
   readonly messageId: MessageId
   readonly content: ContentBlock[]
@@ -74,6 +75,7 @@ interface DriverState {
   readonly objective: ObjectiveDelivery
   automaticTurnGoal?: GoalRef['id']
   compactionOpen?: 'manual' | 'automatic'
+  recoveredHandoffs?: ReturnType<typeof recoverHandoffs>
   readonly summaries: PendingSummaries
   readonly adjustments: GoalAdjustments
   pendingTool?: SessionEvent<'tool/call'>
@@ -214,6 +216,7 @@ export interface GoalVerifierDriverOptions {
 export interface GoalVerifierDriverHandle {
   /** Read the authoritative current wait/verifier status snapshot for a session. */
   getStatus(sessionId: string): Promise<GoalVerifierStatusSnapshot>
+  getWorkSummary(sessionId: string, recordId: string, turn: number): string | undefined
   /** Subscribe to live status updates for one session id. */
   subscribeStatus(sessionId: string, listener: (snapshot: GoalVerifierStatusSnapshot) => void): () => void
   /** Flush pending verification timeline persistence writes (for graceful shutdown & tests). */
@@ -288,8 +291,18 @@ export function installGoalVerifierDriver(
   }
 
   function buildSnapshot(sessionId: string, itemsOverride?: WakeupItem[]): GoalVerifierStatusSnapshot {
-    const verifications = verificationStore.list(sessionId).map(({ workSummaries, ...publicRecord }) => publicRecord)
     const agent = ctx.agents.get(sessionId as SessionId)
+    const records = verificationStore.list(sessionId)
+    const verifications = records.map(({ workSummaries, ...record }) => {
+      const recovered = agent && record.outcome === 'incomplete' && !record.handoffRows && !record.nextAction
+        ? (stateFor(agent).recoveredHandoffs ??= recoverHandoffs(agent.session.snapshotEvents(), records)).get(record.id)
+        : undefined
+      return {
+        ...record, ...recovered,
+        ...workSummaries?.length ? { compactions: workSummaries.map(({ text, ...metadata }) => metadata) }
+          : record.outcome === 'running' ? { compacting: true } : {},
+      }
+    })
     if (agent === undefined) {
       return {
         sessionId,
@@ -399,6 +412,7 @@ export function installGoalVerifierDriver(
       readonly provider?: string
       readonly model?: string
       readonly reason?: string
+      readonly continuationPrompt?: string
     },
   ): void {
     const active = state.activeVerification
@@ -410,6 +424,7 @@ export function installGoalVerifierDriver(
       outcome: patch.outcome,
       ...patch.provider ? { provider: patch.provider } : {},
       ...patch.model ? { model: patch.model } : {},
+      ...patch.continuationPrompt ? { continuationPrompt: patch.continuationPrompt } : {},
       ...patch.reason ? { reason: patch.reason } : {},
       finishedAt,
     }
@@ -469,7 +484,7 @@ export function installGoalVerifierDriver(
       return
     }
     const round = goal.roundsStarted + 1
-    const content = renderGoalContinuationPrompt(goal, round)
+    const content = renderGoalContinuationPrompt(goal, round, handoff !== undefined)
     const message = createUserMessage({
       content,
       source: { kind: 'goal', goalId: goal.id, revision: goal.revision, round },
@@ -589,9 +604,10 @@ export function installGoalVerifierDriver(
           const workSummaries = await state.summaries.collect()
           if (!workSummaries.length) throw new Error('No completed Goal work to verify')
           if (signal.aborted || state.activeVerification?.id !== activeRecord.id) return
-          const record = { ...activeRecord, workSummaries }
+          const record = { ...activeRecord, startedAt: Date.now(), workSummaries }
           state.activeVerification = record
           verificationStore.upsert(agent.session.id, record, false)
+          publishStatus(agent.session.id)
           return runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id))
         })(),
       ])
@@ -707,11 +723,13 @@ export function installGoalVerifierDriver(
 
     settleVerificationRecord(state, activeRecord.id, {
       outcome: 'incomplete',
+      continuationPrompt: verdict.continuationPrompt,
       provider: outcome.provider,
       model: outcome.model,
       reason: verdict.reason,
     })
     queueContinuationRound(state, latest, {
+      recordId: activeRecord.id,
       provider: outcome.provider, model: outcome.model, continuationPrompt: verdict.continuationPrompt,
     })
   }
@@ -956,6 +974,14 @@ export function installGoalVerifierDriver(
           if (state.attempt !== undefined && data.id === state.attempt.messageId) {
             state.attempt.phase = 'admitted'
             state.automaticTurnGoal = state.attempt.goalId
+            const { handoff, checkpoint } = state.attempt
+            if (handoff && checkpoint !== undefined) {
+              const record = verificationStore.list(session.id).find(item => item.id === handoff.recordId)
+              if (record) {
+                verificationStore.upsert(session.id, { ...record, handoffRows: { checkpoint, trigger: event.seq } })
+                publishStatus(session.id)
+              }
+            }
           }
           return
         }
@@ -1069,10 +1095,10 @@ export function installGoalVerifierDriver(
       }
       // Reset the surface before DSH checks pressure or decides which
       // persistent context (instructions, skills, etc.) needs re-admission.
-      const handoff = state.attempt?.handoff
-      if (handoff && !signal.aborted) {
+      const admitted = state.attempt
+      if (admitted?.handoff && !signal.aborted) {
         try {
-          commitHandoff(ctx, agent.session, turn, handoff)
+          admitted.checkpoint = commitHandoff(ctx, agent.session, turn, admitted.handoff)
         } catch (error) {
           state.attempt = undefined
           restoreOtherClaimed(agent, messages, submitted.id)
@@ -1153,6 +1179,10 @@ export function installGoalVerifierDriver(
   }, 'goal-verifier lifecycle')
 
   return {
+    getWorkSummary(sessionId, recordId, turn) {
+      return verificationStore.list(sessionId).find(record => record.id === recordId)
+        ?.workSummaries?.find(summary => summary.turn === turn)?.text
+    },
     async getStatus(sessionId: string): Promise<GoalVerifierStatusSnapshot> {
       const agent = ctx.agents.get(sessionId as SessionId)
       if (agent === undefined) return buildSnapshot(sessionId)

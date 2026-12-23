@@ -7,7 +7,7 @@ import { promptDefines, reflow } from '../scripts/prompt-markdown.mjs'
 import { VERIFIER_SYSTEM_PROMPT } from '../lib/verifier-context.js'
 import { GOAL_ADJUSTMENT } from '../lib/goal-adjustment.js'
 import { GOAL_WORK_SUMMARY, GOAL_CHECKPOINT } from '../lib/goal-compaction.js'
-import { GOAL_CONTINUATION_RESUME, GOAL_EXECUTION } from '../lib/verifier.js'
+import { GOAL_CONTINUATION_HANDOFF, GOAL_CONTINUATION_RESUME, GOAL_EXECUTION } from '../lib/verifier.js'
 import { GOAL_EXECUTION_REPLACEMENT, GOAL_REPEATED_OBSERVATION } from '../lib/driver.js'
 import { GOAL_OBJECTIVE_CURRENT, GOAL_OBJECTIVE_TRUST, GOAL_OBJECTIVE_UPDATED } from '../lib/objective.js'
 import { CREATE_GOAL_DESCRIPTION, GET_GOAL_DESCRIPTION } from '../lib/tool-mask.js'
@@ -64,6 +64,7 @@ test('compiled runtime prompts match their markdown sources for every static ins
     'goal-adjustment': GOAL_ADJUSTMENT,
     'goal-execution': GOAL_EXECUTION,
     'goal-execution-replacement': GOAL_EXECUTION_REPLACEMENT,
+    'goal-continuation-handoff': GOAL_CONTINUATION_HANDOFF,
     'goal-continuation-resume': GOAL_CONTINUATION_RESUME,
     'goal-repeated-observation': GOAL_REPEATED_OBSERVATION,
     'goal-objective-updated': GOAL_OBJECTIVE_UPDATED,

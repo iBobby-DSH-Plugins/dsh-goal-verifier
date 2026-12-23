@@ -1,3 +1,4 @@
+import { recoverHandoffs } from '../lib/goal-compaction.js'
 import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -104,13 +105,13 @@ async function createTimelineHarness(adapterHandler, home) {
   return { ctx, adapter, routes }
 }
 
-async function callStatus(routes, sessionId) {
-  const route = routes.get('/api/goal-verifier/status')
+async function callStatus(routes, sessionId, path = 'status', query = '', expected = 200) {
+  const route = routes.get('/api/goal-verifier/' + path)
   let code = 0
   let body = ''
   await route.handler(
     {
-      url: `/api/goal-verifier/status?session=${encodeURIComponent(sessionId)}`,
+      url: `/api/goal-verifier/${path}?session=${encodeURIComponent(sessionId)}${query}`,
       socket: { remoteAddress: '127.0.0.1' },
       headers: { host: '127.0.0.1:61807' },
     },
@@ -119,7 +120,7 @@ async function callStatus(routes, sessionId) {
       end(chunk) { body = String(chunk ?? '') },
     },
   )
-  assert.equal(code, 200)
+  assert.equal(code, expected)
   return JSON.parse(body)
 }
 
@@ -301,7 +302,26 @@ describe('in-conversation verification timeline lifecycle', () => {
     assert.equal(finalStatus.verifications[0].outcome, 'incomplete')
     assert.equal(finalStatus.verifications[0].reason, 'Only step 1 finished.')
     assert.equal(finalStatus.verifications[0].workSummaries, undefined)
-    assert.equal(finalStatus.verifications[0].continuationPrompt, undefined)
+    assert.equal(finalStatus.verifications[0].continuationPrompt, 'Finish step 2 and verify.')
+    assert.ok(sseSnapshots.some(s => s.verifications[0]?.continuationPrompt === 'Finish step 2 and verify.'))
+    const { continuationPrompt, handoffRows, ...legacy } = finalStatus.verifications[0]
+    const events = agent.session.snapshotEvents()
+    const [meta] = finalStatus.verifications[0].compactions
+    assert.equal(meta.turn, 1)
+    assert.ok(meta.items > 0)
+    assert.equal(meta.text, undefined)
+    const summaryQuery = '&record=' + encodeURIComponent(legacy.id) + '&turn=1'
+    assert.deepEqual(await callStatus(routes, sessionId, 'summary', summaryQuery), { text: 'summary' })
+    await callStatus(routes, 'different-session', 'summary', summaryQuery, 404)
+    await callStatus(routes, sessionId, 'summary', '&turn=1', 400)
+    assert.equal(events.find(e => e.seq === handoffRows.trigger).data.source.kind, 'goal')
+    assert.equal(events.find(e => e.seq === handoffRows.checkpoint).data.source.kind, 'compact-checkpoint')
+    assert.deepEqual(recoverHandoffs(events, [legacy]).get(legacy.id), { continuationPrompt, handoffRows })
+    assert.ok(sseSnapshots.some(s => s.verifications[0]?.compacting))
+    assert.equal(recoverHandoffs(events, [{ ...legacy, goalId: 'other' }]).size, 0)
+    assert.equal(recoverHandoffs(events, [{ ...legacy, revision: legacy.revision + 1 }]).size, 0)
+    assert.equal(recoverHandoffs(events.filter(e => e.type !== 'compaction/end'), [legacy]).size, 0)
+    assert.equal(finalStatus.verifications[1].continuationPrompt, undefined)
     assert.equal(finalStatus.verifications[1].turn, 2)
     assert.equal(finalStatus.verifications[1].iteration, 2)
     assert.equal(finalStatus.verifications[1].outcome, 'complete')
@@ -317,12 +337,15 @@ describe('in-conversation verification timeline lifecycle', () => {
     contexts.pop()
 
     const persisted = goalVerifier.readSessionVerificationsSync(sessionId, home)
-    assert.deepEqual(persisted.map(r => r.workSummaries), [[{ turn: 1, text: 'summary' }], [{ turn: 2, text: 'summary' }]])
+    assert.deepEqual(persisted.map(r => r.workSummaries.map(({ turn, text }) => ({ turn, text }))), [[{ turn: 1, text: 'summary' }], [{ turn: 2, text: 'summary' }]])
     const { routes: coldRoutes } = await createTimelineHarness(() => textChunks('unused'), home)
     const coldStatus = await callStatus(coldRoutes, sessionId)
     assert.equal(coldStatus.goalActive, false)
     assert.equal(coldStatus.verifications.length, 2)
     assert.equal(coldStatus.verifications[0].outcome, 'incomplete')
+    assert.equal(coldStatus.verifications[0].continuationPrompt, 'Finish step 2 and verify.')
+    assert.equal(coldStatus.verifications[0].workSummaries, undefined)
+    assert.deepEqual(coldStatus.verifications[0].handoffRows, handoffRows)
     assert.equal(coldStatus.verifications[1].outcome, 'complete')
   })
 

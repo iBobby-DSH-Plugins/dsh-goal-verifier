@@ -50,12 +50,14 @@ export function escapeGoalPromptText(input: string): string {
 /** Stable across steps, for the main agent only. */
 export const GOAL_EXECUTION = __PROMPT_GOAL_EXECUTION__
 
+export const GOAL_CONTINUATION_HANDOFF = __PROMPT_GOAL_CONTINUATION_HANDOFF__
 export const GOAL_CONTINUATION_RESUME = __PROMPT_GOAL_CONTINUATION_RESUME__
 
 /** The durable round identity lives in the message source only. */
-export function renderGoalContinuationPrompt(_goal: GoalView, round: number): ContentBlock[] {
-  const text = round === 1
-    ? 'Begin the active goal. Use get_goal if the objective is missing or incomplete.'
+export function renderGoalContinuationPrompt(_goal: GoalView, round: number, hasHandoff = false): ContentBlock[] {
+  // A tool-created Goal can receive its first automatic turn after a review.
+  const text = hasHandoff ? GOAL_CONTINUATION_HANDOFF
+    : round === 1 ? 'Begin the active goal. Use get_goal if the objective is missing or incomplete.'
     : GOAL_CONTINUATION_RESUME
   return [{ type: 'text', text: '<goal_execution>\n' + text + '\n</goal_execution>' }]
 }

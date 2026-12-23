@@ -209,7 +209,37 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.match(incompleteExpandedHtml, /3.2s/)
     assert.match(incompleteExpandedHtml, /Tests were not run yet./)
     assert.match(incompleteExpandedHtml, /Run pnpm test/)
+    for (const [labels, heading] of [[client.LABELS_ZH, '续轮提示词'], [client.LABELS_EN, 'Continuation prompt']]) {
+      const html = renderToStaticMarkup(React.createElement(client.GoalVerificationDividerItem, {
+        record: { id: 'continue', iteration: 1, outcome: 'incomplete', startedAt: 1000, finishedAt: 2000,
+          reason: 'Missing checks', continuationPrompt: '<script>\n' + '检查'.repeat(2500) + 'end',
+          nextAction: 'legacy hint' },
+        labels, defaultExpanded: true,
+      }))
+      assert.ok(html.includes(heading))
+      assert.ok(html.includes('&lt;script&gt;\n' + '检查'.repeat(2500) + 'end'))
+      assert.doesNotMatch(html, /legacy hint/)
+    }
 
+    const linked = { outcome: 'incomplete', goalId: 'goal', revision: 2, handoffRows: { checkpoint: 45, trigger: 50 }, continuationPrompt: 'resume' }
+    const source = { kind: 'goal', goalId: 'goal', revision: 2 }
+    assert.equal(client.handoffForRow([linked], 'compaction', { seq: 45 }), linked)
+    assert.equal(client.handoffForRow([linked], 'compaction', { seq: 46 }), undefined)
+    assert.equal(client.handoffForRow([linked], 'compaction', {}), undefined)
+    assert.equal(client.handoffForRow([linked], 'turn-trigger', { seq: 50, source }), linked)
+    assert.equal(client.handoffForRow([linked], 'turn-trigger', { seq: 50, source: { ...source, revision: 1 } }), undefined)
+    assert.equal(client.handoffForRow([linked], 'turn-trigger', { seq: 50, source: { ...source, kind: 'schedule' } }), undefined)
+    const timeline = fields => renderToStaticMarkup(React.createElement(client.GoalVerificationTurnList, {
+      turn: 1, labels: client.LABELS_EN, defaultExpanded: true,
+      records: [{ id: 'verify', iteration: 1, turn: 1, startedAt: 1000, outcome: 'running', ...fields }],
+      compaction: fields.compactions ? React.createElement('div', { 'data-native-row': true }) : null,
+    }))
+    assert.doesNotMatch(timeline({ compacting: true }), /Verifying goal/)
+    const applied = timeline({ compactions: [{ turn: 1 }], outcome: 'incomplete', continuationPrompt: 'handoff text',
+      handoffRows: { checkpoint: 45, trigger: 50 }, reason: 'pending' })
+    assert.match(applied, /data-native-row.*Goal incomplete, continuing.*pending/)
+    assert.doesNotMatch(applied, /handoff text/)
+    assert.doesNotMatch(timeline({}), /Context compacted/)
     for (const [outcome, zhPattern, enPattern] of [
       ['complete', /目标已完成，任务结束/, /Goal complete, ending task/],
       ['blocked', /目标已阻塞/, /Goal blocked/],
