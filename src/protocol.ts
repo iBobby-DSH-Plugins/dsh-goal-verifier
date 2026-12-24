@@ -6,6 +6,8 @@
 
 import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
 
+export const GOAL_START = 'Begin the active goal. Use get_goal if the objective is missing or incomplete.'
+
 export interface SummaryMetadata {
   readonly turn: number
   readonly items?: number

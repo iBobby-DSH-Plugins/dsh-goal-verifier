@@ -2,6 +2,7 @@
 import { verifierEvidenceParts, VERIFIER_SYSTEM_PROMPT } from './verifier-context.js'
 export { renderVerifierPrompt, VERIFIER_SYSTEM_PROMPT } from './verifier-context.js'
 import { BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
+import { GOAL_START } from './protocol.js'
 import type { ContentBlock, FinishReason, GenerateOptions, ReasoningEffortId, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Agent, GoalView, HostContext } from './host-contract.js'
 import type { GoalVerificationRecord, VerifierDecision, VerifierVerdict } from './protocol.js'
@@ -57,7 +58,7 @@ export const GOAL_CONTINUATION_RESUME = __PROMPT_GOAL_CONTINUATION_RESUME__
 export function renderGoalContinuationPrompt(_goal: GoalView, round: number, hasHandoff = false): ContentBlock[] {
   // A tool-created Goal can receive its first automatic turn after a review.
   const text = hasHandoff ? GOAL_CONTINUATION_HANDOFF
-    : round === 1 ? 'Begin the active goal. Use get_goal if the objective is missing or incomplete.'
+    : round === 1 ? GOAL_START
     : GOAL_CONTINUATION_RESUME
   return [{ type: 'text', text: '<goal_execution>\n' + text + '\n</goal_execution>' }]
 }

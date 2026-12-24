@@ -221,6 +221,18 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
       assert.doesNotMatch(html, /legacy hint/)
     }
 
+    const setup = client.isGoalSetupRow
+    const receipt = { kind: 'success', text: 'Goal created\nStatus: active' }
+    assert.ok(setup('command', { name: 'goal', outcome: receipt }))
+    assert.ok(!setup('command', { name: 'goal', outcome: { ...receipt, kind: 'error' } }))
+    assert.ok(!setup('command', { name: 'goal', outcome: { ...receipt, text: 'Goal\nStatus: active' } }))
+    assert.ok(!setup('command', { name: 'other', outcome: receipt }))
+    assert.ok(setup('context', { source: { kind: 'goal-objective', revision: 1 } }))
+    assert.ok(!setup('context', { source: { kind: 'goal-objective', revision: 2 } }))
+    const start = { source: { kind: 'goal', round: 1 }, content: [{ type: 'text',
+      text: '<goal_execution>\nBegin the active goal. Use get_goal if the objective is missing or incomplete.\n</goal_execution>' }] }
+    assert.ok(setup('turn-trigger', start))
+    assert.ok(!setup('turn-trigger', { ...start, content: [{ type: 'text', text: 'resume' }] }))
     const linked = { outcome: 'incomplete', goalId: 'goal', revision: 2, handoffRows: { checkpoint: 45, trigger: 50 }, continuationPrompt: 'resume' }
     const source = { kind: 'goal', goalId: 'goal', revision: 2 }
     assert.equal(client.handoffForRow([linked], 'compaction', { seq: 45 }), linked)

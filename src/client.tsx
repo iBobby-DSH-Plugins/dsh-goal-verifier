@@ -24,6 +24,7 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
+import { GOAL_START } from './protocol.js'
 import type {
   GoalVerificationOutcome,
   GoalVerificationRecord,
@@ -71,7 +72,13 @@ interface RemoteBusLike {
 
 interface ChatNodeProps {
   sessionId: string
-  node: { data: { seq: number; source?: { kind?: string; goalId?: string; revision?: number } } }
+  node: { data: {
+    seq: number
+    name?: string
+    outcome?: { kind: string; text?: string } | null
+    content?: readonly { type: string; text?: string }[]
+    source?: { kind?: string; goalId?: string; revision?: number; round?: number }
+  } }
   t: (key: string, ...args: unknown[]) => string
 }
 
@@ -1784,12 +1791,32 @@ export function handoffForRow(
   ))
 }
 
-// Decorate only the two committed rows of a handoff. Keep the native controls,
-// translations, compaction preview and actual model-facing messages intact.
-function registerHandoffRows(slots: ClientContext['slots']): void {
+// The native /goal input already shows the objective. Keep edits, errors,
+// status queries and real verifier handoffs (even on automatic round one).
+export function isGoalSetupRow(key: string, data: ChatNodeProps['node']['data']): boolean {
+  if (key === 'command') return data.name === 'goal' && data.outcome?.kind === 'success'
+    && data.outcome.text?.startsWith('Goal created\nStatus: ') === true
+  if (key === 'context') return data.source?.kind === 'goal-objective' && data.source.revision === 1
+  return key === 'turn-trigger' && data.source?.kind === 'goal' && data.source.round === 1
+    && data.content?.length === 1 && data.content[0]?.type === 'text'
+    && data.content[0].text === '<goal_execution>\n' + GOAL_START + '\n</goal_execution>'
+}
+
+function registerGoalRows(slots: ClientContext['slots']): void {
   const name = 'conversation.chat.node'
   if (!slots.entries || !slots.subscribe) return
-  for (const key of ['turn-trigger', 'compaction'] as const) {
+  // Specialize only /goal. Delegate other outcomes to DSH's generic command
+  // card via its fallback, without dispatching back to this slot.
+  const commandView = 'conversation.chat.commandview'
+  slots.inject(commandView, () => slots.register({ name: commandView, key: 'goal', locale: 'chat' },
+    ({ node, t, sessionId }: Omit<ChatNodeProps, 'node'> & { node: ChatNodeProps['node']['data'] }) => {
+      if (isGoalSetupRow('command', node)) return null
+      const Command = slots.entries!(name).find(entry => entry.options.key === 'command' && !entry.options.priority)?.component
+      if (!Command) return <div>{node.outcome?.text}</div>
+      const renderSlot = (_key: string, _owner: unknown, options: { fallback: React.ReactNode }) => options.fallback
+      return <Command {...{ sessionId, t, node: { data: node }, renderSlot }} />
+    }))
+  for (const key of ['turn-trigger', 'compaction', 'context'] as const) {
     slots.inject(name, () => {
       let native: ChatEntry | undefined
       let remove: (() => void) | undefined
@@ -1801,7 +1828,13 @@ function registerHandoffRows(slots: ClientContext['slots']): void {
         remove = undefined
         if (!entry) return
         const Native = entry.component
-        remove = slots.register({ name, key, priority: -10, locale: entry.locale, inject: entry.inject },
+        const spec = { name, key, priority: -10, locale: entry.locale, inject: entry.inject }
+        if (key === 'context') {
+          remove = slots.register(spec, (props: ChatNodeProps) =>
+            isGoalSetupRow(key, props.node.data) ? null : <Native {...props} />)
+          return
+        }
+        remove = slots.register(spec,
           function GoalRow(props: ChatNodeProps) {
             const { sessionId, node, t } = props
             const subscribe = useCallback((notify: () => void) => subscribeSessionStatus(sessionId, notify), [sessionId])
@@ -1809,7 +1842,7 @@ function registerHandoffRows(slots: ClientContext['slots']): void {
               () => handoffForRow(getSessionStatusSnapshot(sessionId)?.verifications, key, node.data),
               () => undefined)
             const labels = useActiveLabels()
-            if (!record?.continuationPrompt) return <Native {...props} />
+            if (!record?.continuationPrompt) return isGoalSetupRow(key, node.data) ? null : <Native {...props} />
             // The real replacement belongs to this handoff. Its UI already
             // appears in the preceding turn and the continuing-goal card.
             if (key === 'compaction') return null
@@ -1828,7 +1861,7 @@ function registerHandoffRows(slots: ClientContext['slots']): void {
 export const inject = ['slots']
 
 export function apply(ctx: ClientContext): void {
-  registerHandoffRows(ctx.slots)
+  registerGoalRows(ctx.slots)
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'goal-verifier-status',
