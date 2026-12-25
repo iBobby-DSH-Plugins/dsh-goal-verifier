@@ -36,6 +36,14 @@ Click “Context compacted” before the goal review to open the work summary in
 
 Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Settings → Models. With dsh-codex, disable native compaction or choose a compaction model that returns text.
 
+## Verification and recovery
+
+Verification and goal adjustment use the provider's output limits. Automatic reasoning effort selects the first supported option in `high > xhigh > medium > max > low > off` order. Explicit choices, including inherited session effort, take priority. Select Automatic to replace a previously saved max setting.
+
+Startup compaction, work summaries and verification each retry once on request failure. After a second failure, use Resume or `/goal resume`. A failed compaction runs again. A failed verification reuses the work summary and final answer unless the objective changed or new work began. Ordinary pauses and valid blocked decisions resume normally. DSH still enforces its round limit.
+
+Per-session logs under `$DSH_HOME/plugin/data/goal-verifier/errors/` record failed attempts, phase, finish reason, duration and available usage without prompt or response content.
+
 ## Goal status in the Session panel
 
 The official Session panel now includes a Goal status section with the live goal duration, rounds used / limit, and a line chart of model requests per round. Duration ticks from goal creation and stops at completion; with no rounds yet it shows an empty state. Each round counts the model steps (`step/start`) it carries, and an in-progress round is counted immediately. Replacing or clearing the goal resets the chart.

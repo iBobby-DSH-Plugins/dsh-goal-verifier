@@ -419,7 +419,7 @@ describe('in-conversation verification timeline lifecycle', () => {
             continuationPrompt: '',
           }))
         }
-        if (verifyIndex === 2) {
+        if (verifyIndex === 2 || verifyIndex === 3) {
           return textChunks('not-valid-json')
         }
         return textChunks(JSON.stringify({

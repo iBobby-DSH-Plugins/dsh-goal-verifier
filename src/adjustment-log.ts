@@ -23,16 +23,18 @@ export interface AdjustmentRecord {
 }
 
 // Keep disk I/O off the adjustment queue. Never persist prompt, response or error text.
-export class AdjustmentLog {
+interface LogRecord { sessionId: string; startedAt: number }
+
+export class RequestLog<T extends LogRecord = LogRecord> {
   private readonly writes = new Map<string, Promise<void>>()
 
-  constructor(private readonly warn: (message: string) => void, private readonly home = dshHome()) {}
+  constructor(private readonly warn: (message: string) => void, private readonly home = dshHome(), private readonly pathFor = errorLogPath) {}
 
-  append(record: AdjustmentRecord, usage?: TokenUsage): void {
+  append(record: T, usage?: TokenUsage): void {
     const { sessionId } = record
     const durationMs = Math.max(0, Date.now() - record.startedAt)
     const write = (this.writes.get(sessionId) ?? Promise.resolve()).then(async () => {
-      const path = adjustmentLogPath(sessionId, this.home)
+      const path = this.pathFor(sessionId, this.home)
       const row = { ...record, durationMs, usage: usage ? {
         inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens,
         cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens,
@@ -40,7 +42,7 @@ export class AdjustmentLog {
       } : null }
       await mkdir(dirname(path), { recursive: true })
       await appendFile(path, JSON.stringify(row) + '\n', { mode: 0o600 })
-    }).catch(() => this.warn('goal-verifier: failed to append adjustment log')).finally(() => {
+    }).catch(() => this.warn('goal-verifier: failed to append request log')).finally(() => {
       if (this.writes.get(sessionId) === write) this.writes.delete(sessionId)
     })
     this.writes.set(sessionId, write)
@@ -49,5 +51,15 @@ export class AdjustmentLog {
   async flush(sessionId?: string): Promise<void> {
     if (sessionId !== undefined) await this.writes.get(sessionId)
     else await Promise.all(this.writes.values())
+  }
+}
+
+function errorLogPath(sessionId: string, home: string): string {
+  return join(home, 'plugin', 'data', 'goal-verifier', 'errors', sessionFileStem(sessionId) + '.jsonl')
+}
+
+export class AdjustmentLog extends RequestLog<AdjustmentRecord> {
+  constructor(warn: (message: string) => void, home = dshHome()) {
+    super(warn, home, adjustmentLogPath)
   }
 }

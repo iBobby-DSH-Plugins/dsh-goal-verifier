@@ -1,7 +1,7 @@
 import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { after, afterEach, describe, it } from 'node:test'
-import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readdirSync, existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -1053,7 +1053,7 @@ describe('new goal context handoff', () => {
   })
 
   it('keeps history and disarms on invalid startup output', async () => {
-    const { ctx, agent, adapter } = await createRealHarness(() => textChunks('old answer'), {
+    const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose === 'goal-verifier' ? verified() : textChunks('old answer'), {
       startup: () => toolCallChunks('forbidden', 'get_goal', {}),
     })
     await seed(agent)
@@ -1067,6 +1067,12 @@ describe('new goal context handoff', () => {
     assert.ok(lifecycle[1].data.error)
     assert.equal(adapter.requests.length, 1)
     assert.equal(adapter.summaries.length, 0)
+    assert.equal(adapter.startups.length, 2)
+    adapter.startup = () => textChunks('restored prior work')
+    await waitFor(() => agent.status === 'idle')
+    ctx.goals.resume(agent, ctx.goals.get(agent))
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(adapter.startups.length, 3)
   })
 
   it('discards a delayed startup handoff on clear and starts the replacement without waiting', async () => {
@@ -1215,13 +1221,74 @@ describe('goal turn-end context pressure', () => {
   })
 
   it('keeps work intact and disarms after summary failure', async () => {
-    const { ctx, agent, adapter } = await createRealHarness(() => textChunks('retain this final'),
+    const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose === 'goal-verifier' ? verified() : textChunks('retain this final'),
       { summarize: () => new Error('summary service offline') })
     ctx.goals.create(agent, { objective: 'inspect work' })
     await waitFor(() => ctx.goals.get(agent)?.activation === 'disarmed')
-    assert.equal(adapter.summaries.length, 1)
+    assert.equal(adapter.summaries.length, 2)
     assert.match(requestText({ messages: agent.session.deriveMessages() }), /retain this final/)
     assert.equal(adapter.requests.some(r => r.purpose === 'goal-verifier'), false)
+    adapter.summarize = () => textChunks('recovered summary')
+    ctx.goals.resume(agent, ctx.goals.get(agent))
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(adapter.summaries.length, 3)
+    assert.equal(adapter.requests.length, 2)
+    assert.match(requestText(adapter.requests.at(-1)), /recovered summary/)
+  })
+
+  it('continues with a fresh handoff after resuming a malformed verdict', async () => {
+    let reviews = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose !== 'goal-verifier') return textChunks('work')
+      if (++reviews <= 2) return textChunks('invalid')
+      return reviews === 3 ? resumeWork() : verified()
+    })
+    ctx.goals.create(agent, { objective: 'fix and verify' })
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'blocked')
+    ctx.goals.resume(agent, ctx.goals.get(agent))
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(reviews, 4)
+    assert.equal(adapter.summaries.length, 2)
+    assert.equal(adapter.requests[3].purpose, 'goal-verifier')
+    assert.match(requestText(adapter.requests[4]), /finish checks/)
+  })
+
+  it('retries truncation once then resumes verification from the saved summary', async () => {
+    let calls = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose !== 'goal-verifier') return textChunks('work done')
+      assert.equal(opts.maxTokens, undefined)
+      if (++calls > 2) return verified()
+      return [
+        { type: 'usage', usage: { inputTokens: 11, cacheReadTokens: 73, outputTokens: 20, reasoningTokens: 15 } },
+        { type: 'finish', reason: { kind: 'max-tokens' } },
+      ]
+    })
+    ctx.goals.create(agent, { objective: 'inspect result' })
+    await waitFor(() => ctx.goals.get(agent)?.activation === 'disarmed')
+    assert.equal(calls, 2)
+    const folder = join(fixtureHome, 'plugin', 'data', 'goal-verifier', 'errors')
+    const logs = await waitFor(() => {
+      if (!existsSync(folder)) return
+      const file = readdirSync(folder).find(f => f.startsWith(agent.session.id))
+      if (!file) return
+      const rows = readFileSync(join(folder, file), 'utf8').trim().split('\n')
+      if (rows.length === 2) return rows.map(row => JSON.parse(row))
+    })
+    assert.deepEqual(logs.map(r => [r.phase, r.finish, r.retry]), [
+      ['verification', 'max-tokens', true], ['verification', 'max-tokens', false],
+    ])
+    assert.equal(logs[0].nonReasoningOutputTokens, 5)
+    assert.equal(logs[1].usage.cacheReadTokens, 73)
+    assert.doesNotMatch(JSON.stringify(logs), /inspect result|private work evidence|work done/)
+    assert.deepEqual(adapter.requests[1].messages, adapter.requests[2].messages)
+    ctx.goals.resume(agent, ctx.goals.get(agent))
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(calls, 3)
+    assert.equal(adapter.summaries.length, 1)
+    assert.equal(adapter.requests.length, 4)
+    assert.match(requestText(adapter.requests.at(-1)), /private work evidence/)
+    assert.match(requestText(adapter.requests.at(-1)), /work done/)
   })
 })
 

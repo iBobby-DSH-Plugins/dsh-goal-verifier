@@ -12,6 +12,7 @@ await build({
     'src/errors.ts',
     'src/driver.ts',
     'src/goal-compaction.ts',
+    'src/goal-request.ts',
     'src/goal-adjustment.ts',
     'src/goal-round-requests.ts',
     'src/adjustment-log.ts',

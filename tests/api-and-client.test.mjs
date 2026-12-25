@@ -381,7 +381,7 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     }))
     assert.match(customHtml, /专用模型/)
     assert.match(customHtml, /推理强度/)
-    assert.match(customHtml, /跟随模型默认（High）/)
+    assert.match(customHtml, /自动选择（High）/)
     assert.match(customHtml, /已保存/)
 
     const unavailableHtml = renderToStaticMarkup(React.createElement(client.GoalVerifierModelCardView, {

@@ -1,7 +1,10 @@
 /** Read-only, three-state review of the current goal's text transcript. */
 import { verifierEvidenceParts, VERIFIER_SYSTEM_PROMPT } from './verifier-context.js'
 export { renderVerifierPrompt, VERIFIER_SYSTEM_PROMPT } from './verifier-context.js'
-import { BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
+import { goalRequest } from './goal-request.js'
+import type { RequestLog } from './adjustment-log.js'
+import type { LlmResolvedModelInfoLike } from './host-contract.js'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { GOAL_START } from './protocol.js'
 import type { ContentBlock, FinishReason, GenerateOptions, ReasoningEffortId, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Agent, GoalView, HostContext } from './host-contract.js'
@@ -18,17 +21,14 @@ export interface VerifierConfig {
   readonly verifierProvider: string
   /** Optional model override; empty string reuses the session's active model. */
   readonly verifierModel: string
-  /** Optional reasoning effort for the dedicated verifier model; empty uses model default. */
+  /** Optional reasoning effort for the dedicated verifier model; empty uses automatic preference. */
   readonly verifierReasoningEffort?: string
-  /** Output token cap for the verification verdict JSON. */
-  readonly maxTokens: number
 }
 
 export const DEFAULT_VERIFIER_CONFIG: VerifierConfig = {
   verifierProvider: '',
   verifierModel: '',
   verifierReasoningEffort: '',
-  maxTokens: 4096,
 }
 
 /** Result of one verification call. */
@@ -178,6 +178,25 @@ export function resolveVerifierRoute(
   return undefined
 }
 
+export function preferredEffort(reasoning: NonNullable<LlmResolvedModelInfoLike['reasoning']>) {
+  return ['high', 'xhigh', 'medium', 'max', 'low', 'off'].find(id =>
+    reasoning.efforts.some(e => e.id === id)) ?? reasoning.defaultEffort
+}
+
+export async function withDefaultEffort(llm: HostContext['llm'], route: NonNullable<ReturnType<typeof resolveVerifierRoute>>, signal: AbortSignal) {
+  if (route.reasoningEffort || !llm.resolveModelInfo) return route
+  try {
+    const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+    const effort = info.reasoning && preferredEffort(info.reasoning)
+    if (effort) return { ...route, reasoningEffort: effort as ReasoningEffortId }
+  } catch { /* Providers without metadata use their own default. */ }
+  return route
+}
+
+class InvalidVerdict extends Error {
+  override name = 'InvalidVerdict'
+}
+
 function finishError(finish: FinishReason): { kind: 'aborted' | 'transport-error'; message: string } | undefined {
   switch (finish.kind) {
     case 'aborted':
@@ -202,9 +221,10 @@ export async function runGoalVerifier(
   config: VerifierConfig,
   signal: AbortSignal,
   records: readonly GoalVerificationRecord[] = [],
+  log?: RequestLog,
 ): Promise<VerificationOutcome> {
-  const target = resolveVerifierRoute(agent, config)
-  if (target === undefined) {
+  const route = resolveVerifierRoute(agent, config)
+  if (route === undefined) {
     return {
       ok: false,
       kind: 'no-route',
@@ -212,6 +232,7 @@ export async function runGoalVerifier(
     }
   }
 
+  const target = await withDefaultEffort(ctx.llm, route, signal)
   const parts = verifierEvidenceParts(goal, agent.session.snapshotEvents(), records)
   const evidence = target.provider === 'openai-codex' ? parts : [parts.join('')]
   const messages: RequestMessage[] = evidence.map(text => freezeDeep({
@@ -226,65 +247,33 @@ export async function runGoalVerifier(
     system: VERIFIER_SYSTEM_PROMPT,
     messages,
     tools: [],
-    maxTokens: config.maxTokens,
     sessionId: agent.session.id,
     purpose: 'goal-verifier',
     signal,
   }
 
-  const assembler = new BlockAssembler()
   try {
-    for await (const chunk of ctx.llm.stream(options)) {
-      if (signal.aborted) {
-        return { ok: false, kind: 'aborted', message: 'verification aborted' }
+    const verdict = await goalRequest(ctx, options, signal, 'verification', assembler => {
+      const terminal = finishError(assembler.finish)
+      if (terminal) {
+        if (terminal.kind === 'aborted') return
+        throw new Error(terminal.message)
       }
-      assembler.push(chunk)
-    }
-  } catch (error: unknown) {
-    if (signal.aborted) {
-      return { ok: false, kind: 'aborted', message: 'verification aborted' }
-    }
-    const message = error instanceof Error ? error.message : String(error)
-    return { ok: false, kind: 'transport-error', message }
-  }
-
-  if (signal.aborted) {
-    return { ok: false, kind: 'aborted', message: 'verification aborted' }
-  }
-
-  const terminal = finishError(assembler.finish)
-  if (terminal !== undefined) {
-    return { ok: false, kind: terminal.kind, message: terminal.message }
-  }
-
-  const blocks = assembler.blocks()
-  if (blocks.some((block: ContentBlock) => block.type === 'tool-call')) {
-    return {
-      ok: false,
-      kind: 'invalid-output',
-      message: 'Goal verifier attempted to call tools instead of returning a JSON verdict.',
+      const blocks = assembler.blocks()
+      if (blocks.some(block => block.type === 'tool-call')) {
+        throw new InvalidVerdict('Goal verifier attempted to call tools instead of returning a JSON verdict.')
+      }
+      const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim()
+      const parsed = parseVerifierOutput(text)
+      if (!parsed) throw new InvalidVerdict('Goal verifier returned an invalid JSON verdict.')
+      return parsed
+    }, log)
+    if (verdict) return { ok: true, verdict, provider: target.provider, model: target.model }
+  } catch (error) {
+    if (!signal.aborted) return {
+      ok: false, kind: error instanceof InvalidVerdict ? 'invalid-output' : 'transport-error',
+      message: error instanceof Error ? error.message : String(error),
     }
   }
-
-  const text = blocks
-    .filter((block: ContentBlock): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
-    .map(block => block.text)
-    .join('\n')
-    .trim()
-
-  const verdict = parseVerifierOutput(text)
-  if (verdict === undefined) {
-    return {
-      ok: false,
-      kind: 'invalid-output',
-      message: `Goal verifier returned invalid JSON verdict: ${text.slice(0, 180) || '(empty)'}`,
-    }
-  }
-
-  return {
-    ok: true,
-    verdict,
-    provider: target.provider,
-    model: target.model,
-  }
+  return { ok: false, kind: 'aborted', message: 'verification aborted' }
 }

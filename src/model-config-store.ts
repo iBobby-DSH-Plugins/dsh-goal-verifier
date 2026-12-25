@@ -31,7 +31,6 @@ export interface PluginVerifierDefaults {
   readonly verifierProvider: string
   readonly verifierModel: string
   readonly verifierReasoningEffort: string
-  readonly maxTokens: number
 }
 
 /** Resolve the DSH home directory (matching sibling local DSH plugins). */

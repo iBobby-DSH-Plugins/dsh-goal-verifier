@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { AdjustmentLog, AdjustmentRecord } from './adjustment-log.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import type { Agent, GoalView, HostContext } from './host-contract.js'
-import { resolveVerifierRoute } from './verifier.js'
+import { resolveVerifierRoute, withDefaultEffort } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 
 declare module '@deepseek-ai/dsh-llm/types' {
@@ -14,14 +14,16 @@ export const GOAL_ADJUSTMENT = __PROMPT_GOAL_ADJUSTMENT__
 /** Deliberately accept no transcript, event, tools, session prompt or verifier evidence. */
 async function requestAdjustment(
   llm: HostContext['llm'], route: NonNullable<ReturnType<typeof resolveVerifierRoute>>,
-  currentObjective: string, newUserMessages: readonly string[], maxTokens: number, signal: AbortSignal,
+  currentObjective: string, newUserMessages: readonly string[], signal: AbortSignal,
   assembler: BlockAssembler,
 ): Promise<void> {
   const text = JSON.stringify({ currentObjective, newUserMessages })
+  const target = await withDefaultEffort(llm, route, signal)
+  signal.throwIfAborted()
   for await (const chunk of llm.stream({
-    ...route, purpose: 'goal-adjustment', system: GOAL_ADJUSTMENT,
+    ...target, purpose: 'goal-adjustment', system: GOAL_ADJUSTMENT,
     messages: [{ role: 'user', content: [{ type: 'text', text }] }],
-    tools: [], maxTokens, signal,
+    tools: [], signal,
   })) {
     signal.throwIfAborted()
     assembler.push(chunk)
@@ -123,7 +125,7 @@ export class GoalAdjustments {
       record.model = route.model
       record.outcome = 'request_failed'
       await Promise.race([
-        requestAdjustment(this.ctx.llm, route, goal.objective, batch.map(item => item.text), config.maxTokens, signal, assembler),
+        requestAdjustment(this.ctx.llm, route, goal.objective, batch.map(item => item.text), signal, assembler),
         cancelled,
       ])
       signal.throwIfAborted()

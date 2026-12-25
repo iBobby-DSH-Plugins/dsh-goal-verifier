@@ -3,7 +3,9 @@
 // See docs/THIRD_PARTY_NOTICES.md for scope and the upstream license.
 import { randomUUID } from 'node:crypto'
 import { compactCheckpointSource, CompactionId } from '@deepseek-ai/dsh-compaction'
-import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { goalRequest } from './goal-request.js'
+import type { RequestLog } from './adjustment-log.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GoalVerificationRecord, SummaryMetadata } from './protocol.js'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionEventInput, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -27,12 +29,12 @@ export function useGoalCheckpoint(request: GenerateOptions): void {
 /** The startup request sees the intact previous surface, even if its only
  * remaining history is a checkpoint. Only the trailing user directive changes.
  */
-export function summarizeGoalStartup(ctx: HostContext, agent: Agent, signal: AbortSignal, objective: string) {
+export function summarizeGoalStartup(ctx: HostContext, agent: Agent, signal: AbortSignal, objective: string, log?: RequestLog) {
   const directive = [
     GOAL_STARTUP, '<execution_requirements>', GOAL_EXECUTION, '</execution_requirements>',
     '<untrusted_objective>', escapeGoalPromptText(objective), '</untrusted_objective>',
   ].join('\n')
-  return summarize(ctx, agent, signal, directive, false)
+  return summarize(ctx, agent, signal, directive, false, log)
 }
 
 function summaryUsage(usage?: TokenUsage) {
@@ -47,7 +49,7 @@ function summaryUsage(usage?: TokenUsage) {
 /** Mirror Basic's summarizeWithLlm envelope. Only the verifier receives
  * the completed answer separately from its private work summary.
  */
-async function summarize(ctx: HostContext, agent: Agent, signal: AbortSignal, directive: string, separateAnswer: boolean) {
+async function summarize(ctx: HostContext, agent: Agent, signal: AbortSignal, directive: string, separateAnswer: boolean, log?: RequestLog) {
   const session = agent.session
   const header = session.requestHeader()
   const messages = session.deriveMessages()
@@ -61,29 +63,25 @@ async function summarize(ctx: HostContext, agent: Agent, signal: AbortSignal, di
   const model = policy?.summarizationModel ?? config?.summarizationModel
   const route = { provider: provider || target.provider, model: provider && model ? model : target.model }
   const maxTokens = policy?.maxTokens ?? config?.maxTokens ?? 65_536
-  const assembler = new BlockAssembler()
-  for await (const chunk of ctx.llm.stream({
+  return goalRequest(ctx, {
     ...route,
     messages: [...messages, { role: 'user', content: [{ type: 'text', text: directive }] }],
     toolHistory: session.toolHistory(),
     ...header?.tools === undefined ? {} : { tools: [...header.tools] },
     maxTokens,
     purpose: 'compaction', sessionId: session.id, signal,
-  })) {
-    signal.throwIfAborted()
-    assembler.push(chunk)
-  }
-  signal.throwIfAborted()
-  const blocks = assembler.blocks()
-  const text = blocks.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n').trim()
-  // A provider-native opaque checkpoint cannot act as text evidence.
-  if (text.startsWith('<dsh-openai-codex-compaction-')) {
-    throw new Error('Goal requires a text summary. Disable native Codex compaction or configure a text summarizer.')
-  }
-  if (assembler.finish.kind !== 'stop' || !text || blocks.some(b => b.type !== 'text' && b.type !== 'reasoning')) {
-    throw new Error('Invalid or incomplete Goal work summary (' + assembler.finish.kind + ')')
-  }
-  return { ...route, continuationPrompt: text, maxTokens, usage: assembler.usage }
+  }, signal, separateAnswer ? 'work-summary' : 'startup', assembler => {
+    const blocks = assembler.blocks()
+    const text = blocks.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n').trim()
+    // A provider-native opaque checkpoint cannot act as text evidence.
+    if (text.startsWith('<dsh-openai-codex-compaction-')) {
+      throw new Error('Goal requires a text summary. Disable native Codex compaction or configure a text summarizer.')
+    }
+    if (assembler.finish.kind !== 'stop' || !text || blocks.some(b => b.type !== 'text' && b.type !== 'reasoning')) {
+      throw new Error('Invalid or incomplete Goal work summary (' + assembler.finish.kind + ')')
+    }
+    return { ...route, continuationPrompt: text, maxTokens, usage: assembler.usage }
+  }, log)
 }
 
 /** Older reviews stored only the reason. Match the atomic pre-step replacement
@@ -183,6 +181,7 @@ export function commitHandoff(
  * Failures are observed even if the owner is cancelled before review.
  */
 export class PendingSummaries {
+  constructor(private readonly log?: RequestLog) {}
   private abort = new AbortController()
   private readonly work = new Map<number, Promise<(SummaryMetadata & { text: string }) | { error: unknown }>>()
 
@@ -196,7 +195,7 @@ export class PendingSummaries {
     const end = last !== undefined && session.eventAt(last)?.type === 'assistant/message' ? nodes.length - 1 : nodes.length
     const items = Math.max(0, end - first)
     const tokens = ctx.get('tokenMeter')?.measure(session).nodes.slice(first, end).reduce((sum, node) => sum + node.tokens, 0)
-    const result = ctx.agents.withoutInitiator(() => summarize(ctx, agent, signal, GOAL_WORK_SUMMARY, true))
+    const result = ctx.agents.withoutInitiator(() => summarize(ctx, agent, signal, GOAL_WORK_SUMMARY, true, this.log))
     this.work.set(turn, result.then(
       ({ continuationPrompt: text, usage }) => ({ turn, text, items, tokens, ...summaryUsage(usage) }),
       (error: unknown) => ({ error }),

@@ -129,7 +129,6 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
       verifierProvider: 'deepseek',
       verifierModel: 'deepseek-chat',
       verifierReasoningEffort: '',
-      maxTokens: 4096,
     }
     assert.deepEqual(goalVerifier.resolveEffectiveSelection(undefined, defaults), {
       mode: 'custom',
@@ -203,7 +202,7 @@ describe('dedicated goal verification model store, HTTP API, and live hot switch
           name: 'Fast Judge',
           reasoning: {
             efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
-            defaultEffort: 'high',
+            defaultEffort: 'low',
           },
         }],
       },

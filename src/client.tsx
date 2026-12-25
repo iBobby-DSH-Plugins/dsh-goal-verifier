@@ -135,8 +135,8 @@ export const LABELS_ZH = {
   modelSelectLabel: '检验模型',
   modelFollowOption: '跟随当前会话模型（默认）',
   modelEffortLabel: '推理强度',
-  modelEffortDefault: '跟随模型默认',
-  modelEffortDefaultWith: (name: string) => `跟随模型默认（${name}）`,
+  modelEffortDefault: '自动选择',
+  modelEffortDefaultWith: (name: string) => `自动选择（${name}）`,
   modelEffortLoading: '正在读取该模型支持的推理强度…',
   modelUnavailableOption: (provider: string, model: string) => `${provider} / ${model}（当前不可用）`,
   modelUnavailableWarn: (provider: string, model: string) =>
@@ -202,8 +202,8 @@ export const LABELS_EN = {
   modelSelectLabel: 'Verification model',
   modelFollowOption: 'Follow current session model (default)',
   modelEffortLabel: 'Reasoning effort',
-  modelEffortDefault: 'Model default',
-  modelEffortDefaultWith: (name: string) => `Model default (${name})`,
+  modelEffortDefault: 'Automatic',
+  modelEffortDefaultWith: (name: string) => `Automatic (${name})`,
   modelEffortLoading: 'Loading supported reasoning efforts…',
   modelUnavailableOption: (provider: string, model: string) => `${provider} / ${model} (unavailable)`,
   modelUnavailableWarn: (provider: string, model: string) =>
@@ -1735,7 +1735,7 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
         persistSelection({ mode: 'follow-session', provider: '', model: '', reasoningEffort: '' })
         return
       }
-      // Reset reasoningEffort to model default when switching to a different model.
+      // Reset reasoningEffort to automatic when switching to a different model.
       persistSelection({
         mode: 'custom',
         provider: decoded.provider,

@@ -28,7 +28,7 @@ import type {
   VerifierModelEfforts,
   VerifierModelSelection,
 } from './protocol.js'
-import { DEFAULT_VERIFIER_CONFIG } from './verifier.js'
+import { preferredEffort } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 import { goalRoundRequestsProjectionDefinition } from './goal-round-requests.js'
 
@@ -86,17 +86,14 @@ export interface Config {
   verifierProvider?: string
   /** Optional model override for verifier calls; empty reuses the session model. */
   verifierModel?: string
-  /** Optional reasoning effort for the dedicated verifier model; empty uses model default. */
+  /** Optional reasoning effort for the dedicated verifier model; empty uses automatic preference. */
   verifierReasoningEffort?: string
-  /** Output token cap for verifier JSON responses (default 4096). */
-  maxTokens?: number
 }
 
 export const Config: z<Config> = z.object({
   verifierProvider: z.string().default(''),
   verifierModel: z.string().default(''),
   verifierReasoningEffort: z.string().default(''),
-  maxTokens: z.number().step(1).min(64).default(4096),
 })
 
 function resolvePluginDefaults(config: Config | undefined): PluginVerifierDefaults {
@@ -105,26 +102,21 @@ function resolvePluginDefaults(config: Config | undefined): PluginVerifierDefaul
   const verifierReasoningEffort = typeof config?.verifierReasoningEffort === 'string'
     ? config.verifierReasoningEffort.trim()
     : ''
-  const maxTokens = typeof config?.maxTokens === 'number' && Number.isSafeInteger(config.maxTokens) && config.maxTokens >= 64
-    ? config.maxTokens
-    : DEFAULT_VERIFIER_CONFIG.maxTokens
-  return { verifierProvider, verifierModel, verifierReasoningEffort, maxTokens }
+  return { verifierProvider, verifierModel, verifierReasoningEffort }
 }
 
-function selectionToVerifierConfig(selection: VerifierModelSelection, maxTokens: number): VerifierConfig {
+function selectionToVerifierConfig(selection: VerifierModelSelection): VerifierConfig {
   if (selection.mode === 'custom' && selection.provider.length > 0 && selection.model.length > 0) {
     return {
       verifierProvider: selection.provider,
       verifierModel: selection.model,
       verifierReasoningEffort: selection.reasoningEffort,
-      maxTokens,
     }
   }
   return {
     verifierProvider: '',
     verifierModel: '',
     verifierReasoningEffort: '',
-    maxTokens,
   }
 }
 
@@ -198,7 +190,7 @@ async function resolveRouteEfforts(
         name: e.name || String(e.id),
         ...e.description ? { description: e.description } : {},
       })),
-      ...reasoning.defaultEffort ? { defaultEffort: String(reasoning.defaultEffort) } : {},
+      defaultEffort: preferredEffort(reasoning),
     }
   } catch {
     return null
@@ -230,7 +222,7 @@ export async function apply(ctx: HostContext, config?: Config): Promise<void> {
   let writeChain: Promise<unknown> = Promise.resolve()
 
   const currentSelection = (): VerifierModelSelection => resolveEffectiveSelection(storedSelection, pluginDefaults)
-  const currentVerifierConfig = (): VerifierConfig => selectionToVerifierConfig(currentSelection(), pluginDefaults.maxTokens)
+  const currentVerifierConfig = (): VerifierConfig => selectionToVerifierConfig(currentSelection())
 
   // 1. Hide update_goal, clean get_goal description, and suppress tool:goal prompt text.
   ctx.effect(() => installGoalToolMask(ctx), 'goal-verifier: tool mask')

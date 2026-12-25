@@ -113,6 +113,9 @@ describe('verifier parsing and prompt rendering', () => {
     }
     const fakeCtx = {
       llm: {
+        async resolveModelInfo() {
+          return { reasoning: { efforts: ['max','high'].map(id => ({ id })), defaultEffort: 'max' } }
+        },
         async *stream(opts) {
           captured = opts
           yield { type: 'block-start', index: 0, blockType: 'text' }
@@ -126,6 +129,8 @@ describe('verifier parsing and prompt rendering', () => {
     const res = await runGoalVerifier(fakeCtx, fakeAgent, sampleGoal, DEFAULT_VERIFIER_CONFIG, ac.signal)
     assert.equal(res.ok, true)
     assert.equal(res.verdict.decision, 'blocked')
+    assert.equal(captured.reasoningEffort, 'high')
+    assert.ok(!('maxTokens' in captured))
     assert.equal(captured.provider, 'mock')
     assert.equal(captured.model, 'mock-m')
     assert.equal(captured.purpose, 'goal-verifier')
@@ -152,6 +157,7 @@ describe('verifier parsing and prompt rendering', () => {
       },
     }
     const fakeCtx = {
+      logger: { warn() {} },
       llm: {
         async *stream() {
           yield { type: 'block-start', index: 0, blockType: 'tool-call' }
@@ -175,4 +181,13 @@ it('uses restored live routing when the Session has no request header', () => {
     session: { requestHeader: () => undefined },
   }
   assert.deepEqual(resolveVerifierRoute(agent, DEFAULT_VERIFIER_CONFIG), current)
+})
+
+it('selects the first available verifier effort regardless of catalog order', async () => {
+  const { preferredEffort } = await import('../lib/verifier.js')
+  const order = ['high', 'xhigh', 'medium', 'max', 'low', 'off']
+  for (const [i, expected] of order.entries()) {
+    assert.equal(preferredEffort({ efforts: order.slice(i).reverse().map(id => ({ id })) }), expected)
+  }
+  assert.equal(preferredEffort({ efforts: [], defaultEffort: 'other' }), 'other')
 })

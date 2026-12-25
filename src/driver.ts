@@ -44,7 +44,7 @@ import { createWaitSourcesTracker } from './wait-sources.js'
 import { drivable, goalExecutionActive, isPlanModeActive } from './host-contract.js'
 import { beginStartup, recoverHandoffs, commitHandoff, summarizeGoalStartup, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
-import { AdjustmentLog } from './adjustment-log.js'
+import { AdjustmentLog, RequestLog } from './adjustment-log.js'
 import { GoalAdjustments } from './goal-adjustment.js'
 import { ObjectiveDelivery, isObjectiveContext } from './objective.js'
 import { createVerificationStore } from './verification-store.js'
@@ -217,6 +217,7 @@ export function installGoalVerifierDriver(
   const resolveVerifierConfig = typeof config === 'function' ? config : () => config
   const states = new Map<Agent, DriverState>()
   const waitSources = createWaitSourcesTracker(ctx)
+  const errorLog = new RequestLog(message => ctx.logger.warn(message), options?.dshHome)
   const adjustmentLog = new AdjustmentLog(message => ctx.logger.warn(message), options?.dshHome)
   const verificationStore = createVerificationStore({
     ...options?.dshHome !== undefined ? { home: options.dshHome } : {},
@@ -232,7 +233,7 @@ export function installGoalVerifierDriver(
     const state: DriverState = {
       agent,
       objective: new ObjectiveDelivery(),
-      summaries: new PendingSummaries(),
+      summaries: new PendingSummaries(errorLog),
       adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig, adjustmentLog),
       attempt: undefined,
       competingQueued: false,
@@ -561,13 +562,37 @@ export function installGoalVerifierDriver(
       return
     }
 
-    // Skip verifier once immediately after idle /goal create, edit, or resume
-    // so the agent actually starts working before verification evaluates it.
-    if (state.skipVerifyOnce || state.objective.changed(agent.session, goalAfterWaitCheck)) {
+    // Resume may follow a restart. Trust only the last failed review for this
+    // exact turn and an uninterrupted failure -> [invalid-output block] -> resume.
+    let retry: GoalVerificationRecord | undefined
+    if (state.skipVerifyOnce) {
+      const events = agent.session.snapshotEvents()
+      const last = events.findLastIndex(e => e.type === 'goal/change')
+      const change = events[last]
+      if (change?.type === 'goal/change' && change.data.operation === 'resume') {
+        const failed = verificationStore.list(agent.session.id).at(-1)
+        const previous = events.slice(0, last).findLast(e => e.type === 'goal/change')
+        const blocked = previous?.type === 'goal/change' && previous.data.operation === 'block'
+          && previous.data.goal.blockedReason?.code === 'verifier-invalid-output'
+        if (failed?.outcome === 'failed' && failed.goalId === goal.id
+          && failed.revision + (blocked ? 2 : 1) === goal.revision
+          && failed.turn === latestCompletedTurn(agent.session)) retry = failed
+        // Restore an interrupted startup even when the in-memory flag was lost.
+        const startup = events.findLastIndex(e => e.type === 'compaction/end'
+          && e.data.error === 'Goal startup compaction failed')
+        if (startup >= 0 && !events.slice(startup + 1).some(e => e.type === 'compaction/start'
+          || e.type === 'assistant/message' || (e.type === 'goal/change' && e.data.operation === 'create'))) {
+          state.startupGoal = goal.id
+        }
+      }
+    }
+    if (!retry && (state.skipVerifyOnce || state.objective.changed(agent.session, goalAfterWaitCheck))) {
       state.skipVerifyOnce = false
       queueContinuationRound(state, goalAfterWaitCheck)
       return
     }
+    state.skipVerifyOnce = false
+    if (retry && !retry.workSummaries?.length) state.summaries.capture(ctx, agent, retry.turn)
 
     // Run three-state post-turn verifier (complete / blocked / continue).
     const resolvedConfig = resolveVerifierConfig()
@@ -588,14 +613,14 @@ export function installGoalVerifierDriver(
       outcome = await Promise.race([
         cancelled,
         (async () => {
-          const workSummaries = await state.summaries.collect()
+          const workSummaries = retry?.workSummaries?.length ? retry.workSummaries : await state.summaries.collect()
           if (!workSummaries.length) throw new Error('No completed Goal work to verify')
           if (signal.aborted || state.activeVerification?.id !== activeRecord.id) return
           const record = { ...activeRecord, startedAt: Date.now(), workSummaries }
           state.activeVerification = record
           verificationStore.upsert(agent.session.id, record, false)
           publishStatus(agent.session.id)
-          return runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id))
+          return runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id), errorLog)
         })(),
       ])
     } catch (error: unknown) {
@@ -1082,7 +1107,7 @@ export function installGoalVerifierDriver(
           const cancelled = new Promise<undefined>(resolve =>
             combined.addEventListener('abort', () => resolve(undefined), { once: true }))
           const request = ctx.agents.withoutInitiator(() =>
-            summarizeGoalStartup(ctx, agent, combined, goal.objective))
+            summarizeGoalStartup(ctx, agent, combined, goal.objective, errorLog))
           const handoff = await Promise.race([cancelled, request]).catch(error => {
             if (!combined.aborted) throw error
             return undefined
@@ -1218,7 +1243,7 @@ export function installGoalVerifierDriver(
         if (state.run !== undefined) waits.push(state.run)
       }
       await Promise.allSettled(waits)
-      await Promise.all([verificationStore.flush(), adjustmentLog.flush()])
+      await Promise.all([verificationStore.flush(), adjustmentLog.flush(), errorLog.flush()])
       states.clear()
       statusSubscribers.clear()
       lastPublished.clear()
@@ -1249,7 +1274,7 @@ export function installGoalVerifierDriver(
       }
     },
     async flushStore(sessionId?: string): Promise<void> {
-      await Promise.all([verificationStore.flush(sessionId), adjustmentLog.flush(sessionId)])
+      await Promise.all([verificationStore.flush(sessionId), adjustmentLog.flush(sessionId), errorLog.flush(sessionId)])
     },
   }
 }
