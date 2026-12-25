@@ -90,6 +90,7 @@ interface ChatEntry {
 }
 
 interface ClientContext {
+  readonly uiConversation: { events: ChatEvents }
   readonly slots: {
     inject(key: string, callback: () => () => void): () => void
     entries?(name: string): readonly ChatEntry[]
@@ -1264,7 +1265,8 @@ function NativeSummary({ ctx, sessionId, t, turn, record }: {
     kind: 'compaction', seq: -turn, summaryEventSeq: -turn,
     shadowedItemCount: summary.items ?? null, shadowedTokenCount: summary.tokens ?? null,
   } : { kind: 'compaction-progress', seq: -turn, status: 'running' }
-  return <div data-goal-compaction>
+  return <div data-goal-compaction data-goal-input-tokens={summary?.inputTokens}
+    data-goal-output-tokens={summary?.outputTokens}>
     <Native {...{ sessionId, node: { data }, t, openCompaction, useCompactionPreview: () => Boolean(sidebar) }} />
   </div>
 }
@@ -1802,20 +1804,69 @@ export function isGoalSetupRow(key: string, data: ChatNodeProps['node']['data'])
     && data.content[0].text === '<goal_execution>\n' + GOAL_START + '\n</goal_execution>'
 }
 
+interface ChatProjection {
+  kind: string
+  groupTree?: string
+  data: ChatNodeProps['node']['data']
+}
+
+interface ChatDefinition {
+  kind: string
+  target?: string
+  buildViewNode?(context: unknown): ChatProjection | null
+}
+
+interface ChatEvents {
+  entries(): readonly ChatDefinition[]
+  subscribe(listener: () => void): () => void
+}
+
+// DSH groups projected nodes before rendering slots. Returning null from a
+// command renderer leaves an empty process group. Keep the native input,
+// key, location and renderer, but place /goal outside both folding levels.
+// The registry only accepts one definition per kind. Decorate the two native
+// builders for the plugin lifetime, including late registration/reload.
+function installGoalGrouping(events: ChatEvents): () => void {
+  const restore = new Map<ChatDefinition, () => void>()
+  function sync() {
+    const entries = events.entries()
+    for (const [entry, undo] of restore) {
+      if (entries.includes(entry)) continue
+      undo()
+      restore.delete(entry)
+    }
+    for (const entry of entries) {
+      if (entry.target !== 'chat' || restore.has(entry)) continue
+      if (entry.kind !== 'goal-command-input' && entry.kind !== 'command') continue
+      const original = entry.buildViewNode
+      if (!original || Object.isFrozen(entry)) continue
+      const build = function (this: ChatDefinition, context: unknown) {
+        const node = original.call(this, context)
+        if (node?.kind === 'command-input' && entry.kind === 'goal-command-input') {
+          return node.groupTree ? node : { ...node, groupTree: 'input' }
+        }
+        if (node?.kind !== 'command' || node.data.name !== 'goal') return node
+        if (isGoalSetupRow('command', node.data)) return { ...node, visibility: 'hidden' }
+        return node.groupTree ? node : { ...node, groupTree: 'turn' }
+      }
+      entry.buildViewNode = build
+      restore.set(entry, () => {
+        if (entry.buildViewNode === build) entry.buildViewNode = original
+      })
+    }
+  }
+  const unsubscribe = events.subscribe(sync)
+  sync()
+  return () => {
+    unsubscribe()
+    for (const undo of restore.values()) undo()
+    restore.clear()
+  }
+}
+
 function registerGoalRows(slots: ClientContext['slots']): void {
   const name = 'conversation.chat.node'
   if (!slots.entries || !slots.subscribe) return
-  // Specialize only /goal. Delegate other outcomes to DSH's generic command
-  // card via its fallback, without dispatching back to this slot.
-  const commandView = 'conversation.chat.commandview'
-  slots.inject(commandView, () => slots.register({ name: commandView, key: 'goal', locale: 'chat' },
-    ({ node, t, sessionId }: Omit<ChatNodeProps, 'node'> & { node: ChatNodeProps['node']['data'] }) => {
-      if (isGoalSetupRow('command', node)) return null
-      const Command = slots.entries!(name).find(entry => entry.options.key === 'command' && !entry.options.priority)?.component
-      if (!Command) return <div>{node.outcome?.text}</div>
-      const renderSlot = (_key: string, _owner: unknown, options: { fallback: React.ReactNode }) => options.fallback
-      return <Command {...{ sessionId, t, node: { data: node }, renderSlot }} />
-    }))
   for (const key of ['turn-trigger', 'compaction', 'context'] as const) {
     slots.inject(name, () => {
       let native: ChatEntry | undefined
@@ -1858,9 +1909,10 @@ function registerGoalRows(slots: ClientContext['slots']): void {
   }
 }
 
-export const inject = ['slots']
+export const inject = ['slots', 'uiConversation']
 
 export function apply(ctx: ClientContext): void {
+  ctx.effect?.(() => installGoalGrouping(ctx.uiConversation.events), 'goal command grouping')
   registerGoalRows(ctx.slots)
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',

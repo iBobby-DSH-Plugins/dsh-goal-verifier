@@ -107,6 +107,9 @@ function sanitizeRecord(raw: unknown, normalizeRunning: boolean): GoalVerificati
       && typeof item.text === 'string' && item.text.trim()
       ? [{
           turn: Number(item.turn), text: String(item.text).trim(),
+          ...Number.isSafeInteger(item.inputTokens) && item.inputTokens >= 0
+            && Number.isSafeInteger(item.outputTokens) && item.outputTokens >= 0
+            ? { inputTokens: item.inputTokens, outputTokens: item.outputTokens } : {},
           ...Number.isSafeInteger(item.items) && item.items >= 0 ? { items: item.items } : {},
           ...Number.isSafeInteger(item.tokens) && item.tokens >= 0 ? { tokens: item.tokens } : {},
         }] : []) : []

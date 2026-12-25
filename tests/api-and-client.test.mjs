@@ -123,10 +123,60 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(payloads.at(-1).phase, 'idle')
   })
 
+  it('places native /goal input outside analysis and removes only the creation receipt before grouping', () => {
+    const client = loadClientBundle()
+    const project = node => node
+    const command = { kind: 'command', target: 'chat', buildViewNode: project }
+    const compact = { kind: 'compaction', target: 'chat', buildViewNode: project }
+    const entries = [command, compact]
+    let sync, dispose
+    client.apply({
+      slots: { inject() {} },
+      uiConversation: { events: {
+        entries: () => entries,
+        subscribe(fn) { sync = fn; return () => { sync = undefined } },
+      } },
+      effect(install) { dispose = install() },
+    })
+    const input = { kind: 'goal-command-input', target: 'chat', buildViewNode: project }
+    entries.push(input)
+    sync()
+    const bubble = Object.freeze({ key: 'input', kind: 'command-input', visibility: 'visible', data: { text: '/goal verify' } })
+    const row = input.buildViewNode(bubble)
+    assert.equal(row.groupTree, 'input')
+    assert.equal(row.key, bubble.key)
+    assert.equal(row.data, bubble.data)
+    assert.equal(row.visibility, 'visible')
+    assert.equal(input.buildViewNode(null), null)
+    const exchange = { ...bubble, groupTree: 'exchange' }
+    assert.equal(input.buildViewNode(exchange), exchange)
+    const receipt = outcome => ({ kind: 'command', visibility: 'visible', data: { name: 'goal', outcome } })
+    const created = receipt({ kind: 'success', text: 'Goal created\nStatus: active' })
+    assert.equal(command.buildViewNode(created).visibility, 'hidden')
+    for (const outcome of [null, { kind: 'error' }, { kind: 'success', text: 'Goal status' }]) {
+      const result = command.buildViewNode(receipt(outcome))
+      assert.equal(result.visibility, 'visible')
+      assert.equal(result.groupTree, 'turn')
+    }
+    const other = { ...created, data: { ...created.data, name: 'other' } }
+    assert.equal(command.buildViewNode(other), other)
+    assert.equal(compact.buildViewNode, project)
+    entries.pop()
+    sync()
+    assert.equal(input.buildViewNode, project)
+    entries.push(input)
+    sync()
+    assert.equal(input.buildViewNode(bubble).groupTree, 'input')
+    dispose()
+    assert.equal(sync, undefined)
+    assert.equal(input.buildViewNode, project)
+    assert.equal(command.buildViewNode, project)
+  })
+
   it('loads client bundle, formats ZH/EN waiting badge, and locates GoalBar action insertion point', () => {
     const client = loadClientBundle()
     assert.equal(typeof client.apply, 'function')
-    assert.deepEqual([...client.inject], ['slots'])
+    assert.deepEqual([...client.inject], ['slots', 'uiConversation'])
 
     // Registers into conversation.input.dock, conversation.chat.turnTail, settings.models.footer,
     // and the official Session Panel custom section slot.

@@ -204,3 +204,25 @@ export function agentService<K extends 'planMode' | 'compaction' | 'toolResultPr
     ?? (agent.ctx.get?.(name) as OptionalHostServices[K] | undefined)
     ?? ctx.get(name)
 }
+
+/** Read Plan Mode state across preset-isolated or root planMode services. */
+export function isPlanModeActive(ctx: HostContext, agent: Agent): boolean {
+  try {
+    const service = agentService(ctx, agent, 'planMode')
+    const plan = service?.get(agent)
+    return (plan?.pending ?? plan?.active) === true
+  } catch {
+    return true
+  }
+}
+
+/** Check whether a goal may receive automatic verification / continuation. */
+export function drivable(goal: GoalView | undefined): goal is GoalView {
+  return goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
+}
+
+/** One scope for model-visible execution rules and the TODO description. */
+export function goalExecutionActive(ctx: HostContext, agent: Agent): boolean {
+  return agent.session.header.origin !== 'subagent' && !agent.session.header.delegationDepth
+    && ctx.agents.get(agent.id) === agent && drivable(ctx.goals.get(agent)) && !isPlanModeActive(ctx, agent)
+}

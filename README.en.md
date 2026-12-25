@@ -26,7 +26,9 @@ For longer tasks, use the [Goal prompt writing guide (Chinese)](docs/goal-prompt
 
 Creating a goal in an existing conversation adds one compaction request. It preserves the previous request prefix and appends the execution instructions and new objective to produce a focused handoff. Even a lone checkpoint is compacted again. Empty sessions start directly. If compaction fails, history stays intact and automatic execution stops until you resume the goal.
 
-The system prompt requires the agent to track every requirement, constraint and acceptance check with the TODO tool, updating the plan as work progresses. If the tool is unavailable, the agent keeps an internal plan. This instruction adds no tool restrictions and requires no changes to project TODO files.
+Startup compaction uses the native DSH progress row and summary sidebar. With the matching Status Bar Plus plugin, startup and pre-verification summaries show provider-reported total input and output, for example `12.3K→2.3K tokens`. Missing usage leaves the DSH estimate intact.
+
+While the goal runs, the main agent’s prompt and native `todo_write` description require full coverage, separate items for independently testable cases and a complete list on every update. Pausing, ending or clearing the goal restores the description. If DSH already sends stale TODO reminders, the plugin adapts their wording at the same interval. When the tool is unavailable the agent keeps an internal plan. The plugin imposes no TODO call restrictions and requires no changes to project TODO files.
 
 ![Verifier accepts the calendar headings](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 

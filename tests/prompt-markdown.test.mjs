@@ -10,7 +10,7 @@ import { GOAL_STARTUP, GOAL_WORK_SUMMARY, GOAL_CHECKPOINT } from '../lib/goal-co
 import { GOAL_CONTINUATION_HANDOFF, GOAL_CONTINUATION_RESUME, GOAL_EXECUTION } from '../lib/verifier.js'
 import { GOAL_EXECUTION_REPLACEMENT, GOAL_REPEATED_OBSERVATION } from '../lib/driver.js'
 import { GOAL_OBJECTIVE_CURRENT, GOAL_OBJECTIVE_TRUST, GOAL_OBJECTIVE_UPDATED } from '../lib/objective.js'
-import { CREATE_GOAL_DESCRIPTION, GET_GOAL_DESCRIPTION } from '../lib/tool-mask.js'
+import { CREATE_GOAL_DESCRIPTION, GET_GOAL_DESCRIPTION, GOAL_TODO_DESCRIPTION, GOAL_TODO_REMINDER } from '../lib/tool-mask.js'
 
 const prompts = fileURLToPath(new URL('../prompts/', import.meta.url))
 const compiled = name => reflow(readFileSync(join(prompts, name + '.md'), 'utf8')).trimEnd()
@@ -60,6 +60,8 @@ test('compiled runtime prompts match their markdown sources for every static ins
   const expected = {
     'verifier-system': VERIFIER_SYSTEM_PROMPT,
     'goal-startup': GOAL_STARTUP,
+    'goal-todo-description': GOAL_TODO_DESCRIPTION,
+    'goal-todo-reminder': GOAL_TODO_REMINDER,
     'goal-checkpoint': GOAL_CHECKPOINT,
     'goal-work-summary': GOAL_WORK_SUMMARY,
     'goal-adjustment': GOAL_ADJUSTMENT,
@@ -89,4 +91,30 @@ test('promptDefines maps every lowercase kebab prompt filename to its build cons
     const key = '__PROMPT_' + name.replaceAll('-', '_').toUpperCase() + '__'
     assert.equal(JSON.parse(definitions[key]), compiled(name), key)
   }
+})
+
+test('Goal reminders preserve native TODO snapshots without optional clearing advice', async () => {
+  const { goalTodoReminder } = await import('../lib/tool-mask.js')
+  const raw = '<system-reminder>\nIf tracking adds no value, clear the recorded list with todos: [].\nCurrent todo list:\n'
+    + '1. [pending] "Keep heading"\n[todo items outside this excerpt omitted; rebuild or clear the list instead of guessing their contents]\n</system-reminder>'
+  const msg = { id: 'message', source: { kind: 'todo-reminder', form: 'snapshot', sections: [{ name: 'todo-reminder', text: raw }] },
+    content: [{ type: 'text', text: raw }] }
+  const changed = goalTodoReminder(msg)
+  assert.equal(changed.id, msg.id)
+  assert.equal(changed.content[0].text, changed.source.sections[0].text)
+  assert.ok(changed.content[0].text.includes(GOAL_TODO_REMINDER))
+  assert.match(changed.content[0].text, /Keep heading/)
+  assert.doesNotMatch(changed.content[0].text, /clear the recorded|rebuild or clear/)
+  const user = { ...msg, source: { kind: 'user' } }
+  assert.equal(goalTodoReminder(user), user)
+  assert.equal(msg.content[0].text, raw)
+})
+
+test('startup extracts evidence while execution maps the full objective into checkable outcomes', () => {
+  assert.match(GOAL_STARTUP, /Never turn an observation into a rule/)
+  assert.match(GOAL_STARTUP, /Omit priorities, proposed next steps/)
+  assert.match(GOAL_EXECUTION, /named scenarios, variants, negative cases/)
+  assert.match(GOAL_EXECUTION, /Each todo_write replaces the entire list/)
+  assert.match(GOAL_CHECKPOINT, /Omit proposed priorities/)
+  assert.match(VERIFIER_SYSTEM_PROMPT, /Neither a TODO list nor its status defines the scope/)
 })

@@ -321,7 +321,7 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     const round1Req = adapter.requests.filter(r => r.purpose !== 'goal-verifier')[2]
     const round1Text = round1Req.messages.flatMap(m => m.content).filter(b => b.type === 'text').map(b => b.text).join('\n')
     assert.match(round1Text, /执行回归测试并核对结果/)
-    assert.match(round1Text, /Continue working toward the full objective from the verified progress so far\./)
+    assert.match(round1Text, /Continue working toward the full objective using the handoff as fallible context\./)
     assert.doesNotMatch(round1Text, /Begin the active goal|Resume the full objective/)
     const [firstReview, secondReview] = adapter.requests.filter(r => r.purpose === 'goal-verifier')
     assert.equal(secondReview.system, firstReview.system)
@@ -986,6 +986,10 @@ describe('new goal context handoff', () => {
     const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose === 'goal-verifier'
       ? ++reviews === 1 ? resumeWork() : verified() : textChunks('old answer'), {
       compression: { maxTokens: 8096 }, isolatedCompression: true,
+      startup: () => [
+        { type: 'usage', usage: { inputTokens: 50, cacheReadTokens: 500, cacheWriteTokens: 100, outputTokens: 27 } },
+        ...textChunks('relevant previous evidence'),
+      ],
     })
     await seed(agent)
     const before = agent.session.deriveMessages()
@@ -1011,7 +1015,11 @@ describe('new goal context handoff', () => {
     assert.match(requestText(work[2]), /finish checks/)
     assert.doesNotMatch(requestText(work[2]), /relevant previous evidence/)
     assert.equal(adapter.adjustments.length, 0)
-    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary').length, 2)
+    const summaries = agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary')
+    assert.equal(summaries.length, 2)
+    assert.deepEqual(summaries[0].data.usage, { inputTokens: 50, cacheReadTokens: 500, cacheWriteTokens: 100, outputTokens: 27 })
+    assert.equal(summaries[0].data.maxTokens, 8096)
+    assert.equal(summaries[1].data.usage, undefined)
   })
 
   it('rebuilds a pending startup with the edited goal and never admits the old handoff', async () => {
@@ -1022,6 +1030,8 @@ describe('new goal context handoff', () => {
     await seed(agent)
     const goal = ctx.goals.create(agent, { objective: 'initial request' })
     await waitFor(() => adapter.startups.length)
+    const pending = agent.session.snapshotEvents().filter(e => e.type.startsWith('compaction/'))
+    assert.deepEqual(pending.map(e => e.type), ['compaction/start'])
     ctx.goals.edit(agent, goal, { objective: 'revised scope' })
     try {
       assert.ok(adapter.startups[0].signal.aborted)
@@ -1031,6 +1041,11 @@ describe('new goal context handoff', () => {
     }
     assert.equal(adapter.startups.length, 2)
     assert.equal(adapter.requests.length, 3)
+    const lifecycle = agent.session.snapshotEvents().filter(e => e.type.startsWith('compaction/'))
+    assert.deepEqual(lifecycle.map(e => e.type), ['compaction/start', 'compaction/summary', 'compaction/end'])
+    assert.ok(lifecycle.every(e => e.data.compactionId === pending[0].data.compactionId))
+    const checkpoint = agent.session.eventAt(lifecycle[1].seq + 1)
+    assert.deepEqual(checkpoint.sourceEventSeqs.slice(0, 2), [pending[0].seq, lifecycle[1].seq])
     assert.match(requestText(adapter.requests[1]), /revised handoff/)
     assert.match(requestText(adapter.requests[1]), /revised scope/)
     assert.doesNotMatch(requestText(adapter.requests[1]), /initial request|stale startup/)
@@ -1046,6 +1061,10 @@ describe('new goal context handoff', () => {
     ctx.goals.create(agent, { objective: 'new work' })
     await waitFor(() => ctx.goals.get(agent)?.activation === 'disarmed')
     assert.deepEqual(agent.session.deriveMessages(), before)
+    const lifecycle = agent.session.snapshotEvents().filter(e => e.type.startsWith('compaction/'))
+    assert.deepEqual(lifecycle.map(e => e.type), ['compaction/start', 'compaction/end'])
+    assert.equal(lifecycle[0].data.compactionId, lifecycle[1].data.compactionId)
+    assert.ok(lifecycle[1].data.error)
     assert.equal(adapter.requests.length, 1)
     assert.equal(adapter.summaries.length, 0)
   })
@@ -1067,6 +1086,13 @@ describe('new goal context handoff', () => {
       gate.resolve(textChunks('obsolete handoff'))
     }
     assert.equal(adapter.startups.length, 2)
+    const lifecycle = agent.session.snapshotEvents().filter(e => e.type.startsWith('compaction/'))
+    assert.deepEqual(lifecycle.map(e => e.type), [
+      'compaction/start', 'compaction/end', 'compaction/start', 'compaction/summary', 'compaction/end',
+    ])
+    assert.ok(lifecycle[1].data.error)
+    assert.equal(lifecycle[0].data.compactionId, lifecycle[1].data.compactionId)
+    assert.notEqual(lifecycle[0].data.compactionId, lifecycle[2].data.compactionId)
     assert.match(requestText(adapter.requests[1]), /current evidence/)
     assert.doesNotMatch(requestText(adapter.requests[1]), /obsolete handoff|withdrawn scope/)
     assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary').length, 1)

@@ -41,8 +41,8 @@ import type {
   VerifierVerdict,
 } from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
-import { agentService } from './host-contract.js'
-import { recoverHandoffs, commitHandoff, summarizeGoalStartup, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
+import { drivable, goalExecutionActive, isPlanModeActive } from './host-contract.js'
+import { beginStartup, recoverHandoffs, commitHandoff, summarizeGoalStartup, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
 import { AdjustmentLog } from './adjustment-log.js'
 import { GoalAdjustments } from './goal-adjustment.js'
@@ -124,22 +124,6 @@ function goalRef(goal: GoalView): GoalRef {
 
 function renderThrown(value: unknown): string {
   return value instanceof Error ? value.message : String(value)
-}
-
-/** Read Plan Mode state across preset-isolated or root planMode services. */
-function isPlanModeActive(ctx: HostContext, agent: Agent): boolean {
-  try {
-    const service = agentService(ctx, agent, 'planMode')
-    const plan = service?.get(agent)
-    return (plan?.pending ?? plan?.active) === true
-  } catch {
-    return true
-  }
-}
-
-/** Check whether a goal may receive automatic verification / continuation. */
-function drivable(goal: GoalView | undefined): goal is GoalView {
-  return goal !== undefined && goal.phase === 'active' && goal.activation === 'armed'
 }
 
 // Advisory only. Repeated status is expected during a real foreground wait.
@@ -780,9 +764,7 @@ export function installGoalVerifierDriver(
     retirement: GOAL_EXECUTION_REPLACEMENT,
     order: prompt.getSectionOrder('TOOL_GOAL') + 1,
     text: ({ agent } = {}) => {
-      if (!agent || agent.session.header.origin === 'subagent' || (agent.session.header.delegationDepth ?? 0) > 0
-        || ctx.agents.get(agent.id) !== agent) return ''
-      return drivable(ctx.goals.get(agent)) && !isPlanModeActive(ctx, agent) ? GOAL_EXECUTION : ''
+      return agent && goalExecutionActive(ctx, agent) ? GOAL_EXECUTION : ''
     },
   })
 
@@ -1080,36 +1062,48 @@ export function installGoalVerifierDriver(
     async function prepareStartup(state: DriverState, turn: number, signal: AbortSignal): Promise<void> {
       const { agent } = state
       const session = agent.session
-      while (state.startupGoal && !signal.aborted) {
-        const goal = activeObjective(state)
-        if (!goal || state.startupGoal !== goal.id) return
-        const nodes = [...session.surface.nodes]
-        if (!nodes.length || (nodes.length === 1 && session.eventAt(nodes[0]!)?.type === 'system/message')) {
-          state.startupGoal = undefined
-          return
-        }
-        const controller = state.startupAbort = new AbortController()
-        const combined = AbortSignal.any([signal, controller.signal])
-        try {
+      const initial = activeObjective(state)
+      if (!initial || state.startupGoal !== initial.id || signal.aborted) return
+      const nodes = [...session.surface.nodes]
+      if (!nodes.length || (nodes.length === 1 && session.eventAt(nodes[0]!)?.type === 'system/message')) {
+        state.startupGoal = undefined
+        return
+      }
+      const opening = beginStartup(session, turn)
+      let committed = false
+      let failure = 'Goal startup cancelled'
+      try {
+        // An edit restarts the model request inside the same visible transaction.
+        while (!signal.aborted) {
+          const goal = activeObjective(state)
+          if (!goal || goal.id !== initial.id || state.startupGoal !== goal.id) return
+          const controller = state.startupAbort = new AbortController()
+          const combined = AbortSignal.any([signal, controller.signal])
           const cancelled = new Promise<undefined>(resolve =>
             combined.addEventListener('abort', () => resolve(undefined), { once: true }))
-          const handoff = await Promise.race([cancelled, ctx.agents.withoutInitiator(() =>
-            summarizeGoalStartup(ctx, agent, combined, goal.objective))])
+          const request = ctx.agents.withoutInitiator(() =>
+            summarizeGoalStartup(ctx, agent, combined, goal.objective))
+          const handoff = await Promise.race([cancelled, request]).catch(error => {
+            if (!combined.aborted) throw error
+            return undefined
+          })
           const current = activeObjective(state)
           if (!current || current.id !== goal.id || signal.aborted) return
           if (current.revision !== goal.revision) continue
           if (!handoff || combined.aborted) return
           if (!isDeepStrictEqual(nodes, session.surface.nodes)) throw new Error('History changed during Goal startup')
-          commitHandoff(ctx, session, turn, handoff)
+          commitHandoff(ctx, session, turn, handoff, opening)
+          committed = true
           state.startupGoal = undefined
           return
-        } catch (error) {
-          if (combined.aborted) continue
-          disarm(state)
-          throw error
-        } finally {
-          state.startupAbort = undefined
         }
+      } catch (error) {
+        failure = 'Goal startup compaction failed'
+        disarm(state)
+        throw error
+      } finally {
+        state.startupAbort = undefined
+        if (!committed) session.append('compaction/end', { ...opening.data, error: failure })
       }
     }
 

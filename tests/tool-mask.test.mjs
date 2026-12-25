@@ -192,3 +192,46 @@ it('suppresses update_goal in PTC bindings, generated SDK and prompt without cha
   dispose()
   assert.match(renderPrompt(await assemble()), /update_goal/)
 })
+
+const nativeTodoHead = 'Record and update a task list to plan multi-step work and show progress; skip it for trivial '
+  + 'single-step tasks. Add one todo per concrete step before you start. '
+
+it('switches only inherited main-agent TODO guidance with Goal activation and keeps PTC policy and execution', async () => {
+  const { ctx, makeAgent } = await setupToolsEnv()
+  ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' })
+  const original = { name: 'todo_write',
+    description: nativeTodoHead + 'While work remains, keep exactly one todo in_progress.',
+    parameters: {}, host: 'independent', execute: async () => 'unchanged',
+    output: { schema: { type: 'string' }, render: () => [] } }
+  ctx.tools.register(original)
+  const agent = await makeAgent('main')
+  const other = await makeAgent('other')
+  const child = await makeAgent('child', { origin: 'subagent', delegationDepth: 1 })
+  const dispose = installGoalToolMask(ctx)
+  const read = a => ctx.tools.get('todo_write', a)
+  assert.equal(read(agent), original)
+  const goal = ctx.goals.create(agent, { objective: 'check everything' })
+  assert.match(read(agent).description, /Required during an active goal/)
+  assert.match(read(agent).description, /exactly one/)
+  assert.equal(read(agent).execute, original.execute)
+  assert.equal(read(other), original)
+  assert.equal(read(child), original)
+  const lift = agent.ctx.tools.restrict({ deny: ['todo_write'] })
+  assert.equal(read(agent), undefined)
+  lift()
+  assert.match(read(agent).description, /Required during an active goal/)
+  const paused = ctx.goals.pause(agent, goal)
+  assert.equal(read(agent), original)
+  const registry = new PtcToolRegistry(agent.ctx, { name: 'run_code' })
+  registry.mountRoot()
+  const todo = () => registry.bindings(agent).find(tool => tool.name === 'todo_write')
+  const resumed = ctx.goals.resume(agent, paused)
+  assert.match(todo().description, /Required during an active goal/)
+  ctx.goals.clear(agent, resumed)
+  assert.equal(todo().description, original.description)
+  ctx.goals.create(agent, { objective: 'new goal' })
+  assert.match(todo().description, /Required during an active goal/)
+  ctx.goals.disarm(agent)
+  assert.equal(todo().description, original.description)
+  dispose()
+})

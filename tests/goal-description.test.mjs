@@ -37,7 +37,7 @@ async function setup(t) {
     logger: { warn: assert.fail },
     on(event, fn) {
       if (event === 'tools/change') return ctx.on(event, fn)
-      if (event === 'agent/disposed') return () => {}
+      if (['agent/disposed', 'goal/changed', 'goal/activation-changed', 'session/event'].includes(event)) return () => {}
       assert.equal(event, 'agent/created')
       created = fn
       return () => { created = undefined }

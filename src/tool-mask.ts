@@ -16,7 +16,9 @@
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, HostContext, SystemPromptServiceLike, ToolDefinition, ToolsService } from './host-contract.js'
+import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import { goalExecutionActive } from './host-contract.js'
+import type { Agent, HostContext, UserMessage, SystemPromptServiceLike, ToolDefinition, ToolsService } from './host-contract.js'
 
 const UPDATE_GOAL = 'update_goal'
 const GET_GOAL = 'get_goal'
@@ -30,6 +32,37 @@ const TOOL_GOAL_SECTION = 'tool:goal'
  * reference to update_goal while preserving exact tool behavior.
  */
 export const GET_GOAL_DESCRIPTION = __PROMPT_GET_GOAL_DESCRIPTION__
+
+export const GOAL_TODO_DESCRIPTION = __PROMPT_GOAL_TODO_DESCRIPTION__
+export const GOAL_TODO_REMINDER = __PROMPT_GOAL_TODO_REMINDER__
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'todo-reminder': { kind: 'todo-reminder' } & ContextFormed
+  }
+}
+
+// Only replace the native generic guidance. Keep the deployment's own
+// single/parallel policy, parameter schema, handler, and reminder schedule.
+const TODO_HEAD = 'Record and update a task list to plan multi-step work and show progress; skip it for trivial '
+  + 'single-step tasks. Add one todo per concrete step before you start. '
+
+export function goalTodoReminder(message: UserMessage): UserMessage {
+  const { source, content } = message
+  if (source.kind !== 'todo-reminder' || source.form !== 'snapshot' || source.sections.length !== 1
+    || source.sections[0]?.name !== 'todo-reminder' || content.length !== 1 || content[0]?.type !== 'text') return message
+  const original = content[0].text
+  const boundary = original.indexOf('\nCurrent todo list:\n')
+  if (boundary < 0 || !original.startsWith('<system-reminder>\n') || original !== source.sections[0].text) return message
+  const body = original.slice(boundary).replace(
+    '\n[todo items outside this excerpt omitted; rebuild or clear the list instead of guessing their contents]',
+    '\n[Partial list. Rebuild missing items from the current goal and evidence.]')
+  const text = '<system-reminder>\n' + GOAL_TODO_REMINDER + body
+  return {
+    ...message, content: [{ type: 'text', text }],
+    source: { ...source, sections: [{ ...source.sections[0], text }] },
+  }
+}
 
 interface ScopedAgentContext extends Context {
   get(name: 'tools'): ToolsService | undefined
@@ -80,6 +113,17 @@ export function installGoalToolMask(ctx: HostContext): () => void {
       const registrations = new NativeToolRegistry()
       view.ctx.tools.setRoot(registrations)
 
+      // Presets mount their own prepended reminder after the host driver.
+      // Register on the live agent so its decision already contains the
+      // native snapshot, including the preset's interval and truncation.
+      const offReminder = agentCtx.on('agent/pre-step', async ({ agent: owner, signal }, next) => {
+        const decision = await next()
+        if (owner !== agent || signal.aborted || decision.kind !== 'enter'
+          || !decision.messages.some(m => m.source.kind === 'todo-reminder')
+          || !goalExecutionActive(ctx, agent)) return decision
+        return { ...decision, messages: decision.messages.map(goalTodoReminder) }
+      }, { prepend: true })
+
       const liftMask = tools.restrict({ deny: [UPDATE_GOAL] })
 
       // Monotonic guard: even stale or raw calls to update_goal are denied
@@ -105,7 +149,7 @@ export function installGoalToolMask(ctx: HostContext): () => void {
 
       // A shadow must follow the inherited registration across reconfiguration.
       // Never replace an agent-local definition or bypass a preset restriction.
-      const describe = (name: string, description: string) => {
+      const describe = (name: string, guidance: string | ((tool: ToolDefinition) => string | undefined)) => {
         let shadow: { source: ToolDefinition; tool: ToolDefinition; release(): void } | undefined
         const release = () => {
           const current = shadow
@@ -115,12 +159,13 @@ export function installGoalToolMask(ctx: HostContext): () => void {
         const refresh = () => {
           const source = registrations.get(name, scopeParentOf(scope))
           const visible = registrations.get(name, probe)
+          const description = typeof guidance === 'string' ? guidance : source && guidance(source)
           if (shadow) {
-            if (source === shadow.source && visible === shadow.tool) return
+            if (source === shadow.source && visible === shadow.tool && description === shadow.tool.description) return
             release()
             return // tools/change schedules another pass.
           }
-          if (!source || source.description === description || visible !== source
+          if (!description || !source || source.description === description || visible !== source
             || registrations.get(name, scope) !== source) return
           const tool = { ...source, description }
           try {
@@ -131,11 +176,17 @@ export function installGoalToolMask(ctx: HostContext): () => void {
         }
         return { release, refresh }
       }
-      const descriptions = [describe(CREATE_GOAL, CREATE_GOAL_DESCRIPTION), describe(GET_GOAL, GET_GOAL_DESCRIPTION)]
+      const descriptions = [
+        describe(CREATE_GOAL, CREATE_GOAL_DESCRIPTION),
+        describe(GET_GOAL, GET_GOAL_DESCRIPTION),
+        describe('todo_write', source => source.description?.startsWith(TODO_HEAD) && goalExecutionActive(ctx, agent)
+          ? GOAL_TODO_DESCRIPTION + ' ' + source.description.slice(TODO_HEAD.length) : undefined),
+      ]
       const refresh = () => { for (const item of descriptions) item.refresh() }
 
       const detach = (): void => {
         tracked.delete(agent)
+        offReminder()
         liftMask()
         for (const item of descriptions) item.release()
         releaseGuard()
@@ -156,6 +207,9 @@ export function installGoalToolMask(ctx: HostContext): () => void {
   }
 
   const offChange = ctx.on('tools/change', sync)
+  const offGoal = ctx.on('goal/changed', sync)
+  const offActivation = ctx.on('goal/activation-changed', sync)
+  const offPlan = ctx.on('session/event', (_session, event) => { if (event.type === 'plan/mode') sync() })
   const offCreated = ctx.on('agent/created', ({ agent }: { agent: Agent }) => { attach(agent) })
   const offDisposed = ctx.on('agent/disposed', ({ agent }: { agent: Agent }) => {
     tracked.get(agent)?.detach()
@@ -167,6 +221,9 @@ export function installGoalToolMask(ctx: HostContext): () => void {
     offCreated()
     offDisposed()
     offChange()
+    offGoal()
+    offActivation()
+    offPlan()
     for (const entry of [...tracked.values()]) entry.detach()
     tracked.clear()
   }

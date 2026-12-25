@@ -12,6 +12,9 @@ export interface SummaryMetadata {
   readonly turn: number
   readonly items?: number
   readonly tokens?: number
+  /** Actual private summarizer usage. Input includes cache reads and writes. */
+  readonly inputTokens?: number
+  readonly outputTokens?: number
 }
 
 /** Category of an asynchronous source that can automatically wake the session. */

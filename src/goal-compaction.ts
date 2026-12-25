@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { compactCheckpointSource, CompactionId } from '@deepseek-ai/dsh-compaction'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GoalVerificationRecord, SummaryMetadata } from './protocol.js'
-import type { SessionSeq } from '@deepseek-ai/dsh-session'
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { SessionEvent, SessionEventInput, SessionSeq } from '@deepseek-ai/dsh-session'
 import { GOAL_EXECUTION, escapeGoalPromptText } from './verifier.js'
 import { agentService } from './host-contract.js'
 import type { Agent, GenerateOptions, HostContext, Session } from './host-contract.js'
@@ -34,8 +35,13 @@ export function summarizeGoalStartup(ctx: HostContext, agent: Agent, signal: Abo
   return summarize(ctx, agent, signal, directive, false)
 }
 
-export async function summarizeGoalWork(ctx: HostContext, agent: Agent, signal: AbortSignal): Promise<string> {
-  return (await summarize(ctx, agent, signal, GOAL_WORK_SUMMARY, true)).continuationPrompt
+function summaryUsage(usage?: TokenUsage) {
+  if (!usage) return {}
+  const { inputTokens, outputTokens, cacheReadTokens = 0, cacheWriteTokens = 0 } = usage
+  const total = inputTokens + cacheReadTokens + cacheWriteTokens
+  if (![inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, total]
+    .every(value => Number.isSafeInteger(value) && value >= 0)) return {}
+  return { inputTokens: total, outputTokens }
 }
 
 /** Mirror Basic's summarizeWithLlm envelope. Only the verifier receives
@@ -54,13 +60,14 @@ async function summarize(ctx: HostContext, agent: Agent, signal: AbortSignal, di
   const provider = policy?.summarizationProvider ?? config?.summarizationProvider
   const model = policy?.summarizationModel ?? config?.summarizationModel
   const route = { provider: provider || target.provider, model: provider && model ? model : target.model }
+  const maxTokens = policy?.maxTokens ?? config?.maxTokens ?? 65_536
   const assembler = new BlockAssembler()
   for await (const chunk of ctx.llm.stream({
     ...route,
     messages: [...messages, { role: 'user', content: [{ type: 'text', text: directive }] }],
     toolHistory: session.toolHistory(),
     ...header?.tools === undefined ? {} : { tools: [...header.tools] },
-    maxTokens: policy?.maxTokens ?? config?.maxTokens ?? 65_536,
+    maxTokens,
     purpose: 'compaction', sessionId: session.id, signal,
   })) {
     signal.throwIfAborted()
@@ -76,7 +83,7 @@ async function summarize(ctx: HostContext, agent: Agent, signal: AbortSignal, di
   if (assembler.finish.kind !== 'stop' || !text || blocks.some(b => b.type !== 'text' && b.type !== 'reasoning')) {
     throw new Error('Invalid or incomplete Goal work summary (' + assembler.finish.kind + ')')
   }
-  return { ...route, continuationPrompt: text }
+  return { ...route, continuationPrompt: text, maxTokens, usage: assembler.usage }
 }
 
 /** Older reviews stored only the reason. Match the atomic pre-step replacement
@@ -124,17 +131,25 @@ export function recoverHandoffs(
 
 export interface Handoff { recordId: string; provider: string; model: string; continuationPrompt: string }
 
-/** Publish a startup or verifier handoff, never the private work summary.
- * The atomic DSH replacement re-arms context providers and preserves the log.
- */
-export function commitHandoff(ctx: HostContext, session: Session, turn: number, handoff: Omit<Handoff, 'recordId'>): number | undefined {
+/** Open only inside the active turn. The caller must close unsuccessful attempts. */
+export function beginStartup(session: Session, turn: number) {
+  return session.append('compaction/start', { compactionId: CompactionId(randomUUID()), turn })
+}
+
+/** Startup already owns a visible DSH transaction. A verifier handoff has no
+ * summarizer call here and continues to land in a single atomic batch. */
+export function commitHandoff(
+  ctx: HostContext, session: Session, turn: number,
+  handoff: Omit<Handoff, 'recordId'> & { usage?: TokenUsage; maxTokens?: number },
+  opening?: SessionEvent<'compaction/start'>,
+): number | undefined {
   const nodes = session.surface.nodes
   const first = nodes[0] !== undefined && session.eventAt(nodes[0])?.type === 'system/message' ? 1 : 0
   const shadowedSeqs = nodes.slice(first)
   const start = shadowedSeqs[0]
   const end = shadowedSeqs.at(-1)
   if (start === undefined || end === undefined) throw new Error('No completed work to replace')
-  const compactionId = CompactionId(randomUUID())
+  const compactionId = opening?.data.compactionId ?? CompactionId(randomUUID())
   const lifecycle = { compactionId, turn }
   const checkpoint = createUserMessage({
     source: compactCheckpointSource(compactionId),
@@ -143,19 +158,24 @@ export function commitHandoff(ctx: HostContext, session: Session, turn: number, 
   const shadowedTokenCount = ctx.get('tokenMeter')?.measure(session).nodes.slice(first)
     .reduce((sum, node) => sum + node.tokens, 0) ?? 0
   const offset = Number(session.seq)
+  const begin: SessionEventInput[] = opening ? [] : [['compaction/start', lifecycle]]
+  const startSeq = opening?.seq ?? (offset as SessionSeq)
+  const summarySeq = (offset + begin.length) as SessionSeq
   const committed = session.append([
-    ['compaction/start', lifecycle],
+    ...begin,
     ['compaction/summary', {
       compactionId, provider: handoff.provider, model: handoff.model,
+      ...handoff.usage === undefined ? {} : { usage: handoff.usage },
+      ...handoff.maxTokens === undefined ? {} : { maxTokens: handoff.maxTokens },
       summary: checkpoint.content, shadowedSeqs, shadowedRange: { start, end }, shadowedTokenCount,
     }],
     ['user/message', checkpoint, {
       surfaceOp: { op: 'replace', startSeq: start, endSeq: end },
-      sourceEventSeqs: [offset as SessionSeq, (offset + 1) as SessionSeq, ...shadowedSeqs],
+      sourceEventSeqs: [startSeq, summarySeq, ...shadowedSeqs],
     }],
     ['compaction/end', lifecycle],
   ])
-  return committed[2]?.seq
+  return committed[begin.length + 1]?.seq
 }
 
 /** A user follow-up or native wake-up can start another turn before the
@@ -176,8 +196,11 @@ export class PendingSummaries {
     const end = last !== undefined && session.eventAt(last)?.type === 'assistant/message' ? nodes.length - 1 : nodes.length
     const items = Math.max(0, end - first)
     const tokens = ctx.get('tokenMeter')?.measure(session).nodes.slice(first, end).reduce((sum, node) => sum + node.tokens, 0)
-    const result = ctx.agents.withoutInitiator(() => summarizeGoalWork(ctx, agent, signal))
-    this.work.set(turn, result.then(text => ({ turn, text, items, tokens }), (error: unknown) => ({ error })))
+    const result = ctx.agents.withoutInitiator(() => summarize(ctx, agent, signal, GOAL_WORK_SUMMARY, true))
+    this.work.set(turn, result.then(
+      ({ continuationPrompt: text, usage }) => ({ turn, text, items, tokens, ...summaryUsage(usage) }),
+      (error: unknown) => ({ error }),
+    ))
   }
 
   async collect() {

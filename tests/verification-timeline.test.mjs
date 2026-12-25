@@ -26,7 +26,11 @@ class ScriptedAdapter extends LlmAdapter {
     this.requests = []
   }
   async *stream(options) {
-    if (options.purpose === 'compaction') { yield* textChunks('summary'); return }
+    if (options.purpose === 'compaction') {
+      yield { type: 'usage', usage: { inputTokens: 70, cacheReadTokens: 200, cacheWriteTokens: 30, outputTokens: 11 } }
+      yield* textChunks('summary')
+      return
+    }
     if (options.purpose === 'goal-adjustment') { yield* textChunks('{"decision":"unchanged","objective":""}'); return }
     this.requests.push(options)
     const result = await this.handler(options, this.requests.length)
@@ -310,6 +314,8 @@ describe('in-conversation verification timeline lifecycle', () => {
     assert.equal(meta.turn, 1)
     assert.ok(meta.items > 0)
     assert.equal(meta.text, undefined)
+    assert.equal(meta.inputTokens, 300)
+    assert.equal(meta.outputTokens, 11)
     const summaryQuery = '&record=' + encodeURIComponent(legacy.id) + '&turn=1'
     assert.deepEqual(await callStatus(routes, sessionId, 'summary', summaryQuery), { text: 'summary' })
     await callStatus(routes, 'different-session', 'summary', summaryQuery, 404)
@@ -346,6 +352,7 @@ describe('in-conversation verification timeline lifecycle', () => {
     assert.equal(coldStatus.verifications[0].continuationPrompt, 'Finish step 2 and verify.')
     assert.equal(coldStatus.verifications[0].workSummaries, undefined)
     assert.deepEqual(coldStatus.verifications[0].handoffRows, handoffRows)
+    assert.deepEqual(coldStatus.verifications[0].compactions[0], meta)
     assert.equal(coldStatus.verifications[1].outcome, 'complete')
   })
 
