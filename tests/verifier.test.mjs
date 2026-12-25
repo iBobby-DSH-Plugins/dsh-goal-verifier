@@ -67,6 +67,8 @@ describe('verifier parsing and prompt rendering', () => {
     assert.match(prompt, /Repetition alone never proves a blocker/)
     assert.match(prompt, /single experiment as a stopping point/)
     assert.match(prompt, /routine report or archive/)
+    assert.match(prompt, /Point to reusable evidence/)
+    assert.match(prompt, /If only the requested report remains/)
     const verdict = { decision: 'continue', reason: 'remote build pending', continuationPrompt: 'check build' }
     assert.deepEqual(parseVerifierOutput(JSON.stringify({ ...verdict, waitSeconds: 3600 })), verdict)
   })
@@ -93,6 +95,7 @@ describe('verifier parsing and prompt rendering', () => {
     assert.match(launch, /get_goal/)
     assert.doesNotMatch(launch, /keep going|Active Goal execution|verification>|completion audit|修复/)
     assert.match(text, /completion audit against the actual current state/i)
+    assert.match(text, /Do not send a final answer to report progress/)
     assert.ok(!text.includes('update_goal'))
     assert.ok(!text.includes('subagents'))
     assert.ok(!text.includes('background jobs'))

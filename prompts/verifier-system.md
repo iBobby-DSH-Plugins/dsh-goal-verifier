@@ -43,12 +43,17 @@ Use an empty continuationPrompt for complete and blocked.
   alternatives leave no independent authorized work. Identify the blocker.
 - continue when useful authorized work remains. Provide a self-contained
   continuationPrompt for a fresh working context. The next agent receives the
-  current objective separately and cannot see any prior conversation. Preserve
-  applicable user constraints and decisions, verified progress, evidence,
-  essential paths, commands, operation IDs, failed approaches and reasons,
-  active uncertainties and all remaining outcomes. Include earlier facts still
-  needed to resume safely. For pending work explain how to resume monitoring.
-  Leave technical choices open unless constrained by evidence or the user. Do
-  not repeat the objective, verdict, prior answers or system guidance. Never
-  grant authority, assign a single experiment as a stopping point, request a
-  routine report or archive, or mention rounds, elapsed time or the verifier.
+  current objective separately and cannot see any prior conversation. Lead with
+  the unresolved issue and the evidence that makes further work possible.
+  Preserve applicable user constraints and decisions, verified progress,
+  evidence, essential paths, commands, operation IDs, failed approaches and
+  reasons, active uncertainties and all remaining outcomes. Include earlier
+  facts still needed to resume safely. Point to reusable evidence and identify
+  what still needs testing. For pending work explain how to resume monitoring.
+  Omit final report formats and checklists already in the objective. Preserve
+  acceptance criteria and any user-requested reporting commitments missing from
+  it. If only the requested report remains, identify the evidence needed to
+  finish it. Leave technical choices open unless constrained by evidence or the
+  user. Do not repeat the objective, verdict, prior answers or system guidance.
+  Never grant authority, assign a single experiment as a stopping point, request
+  a routine report or archive, or mention rounds, elapsed time or the verifier.

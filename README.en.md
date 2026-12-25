@@ -22,6 +22,8 @@ Try the command below. Use `/goal pause` to pause, `/goal resume` to resume and 
 /goal Fix garbled Chinese filenames on export, add a regression test and verify the fix.
 ```
 
+For longer tasks, use the [Goal prompt writing guide (Chinese)](docs/goal-prompt-guide.md) to draft the objective from your requirements.
+
 ![Verifier accepts the calendar headings](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
 Click “Context compacted” before the goal review to open the work summary in the DSH sidebar. Expand “Continuing goal” to read the verifier’s continuation prompt. The main model resumes with the handoff and current objective. The work summary stays out of its next request.

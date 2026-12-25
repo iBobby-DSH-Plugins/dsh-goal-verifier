@@ -22,6 +22,8 @@ https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier.git
 /goal 修复导出时中文文件名乱码的问题，补充回归测试并验证
 ```
 
+准备长任务时，可将 [Goal Prompt 生成指南](docs/goal-prompt-guide.md) 交给模型，结合需求生成可直接粘贴的目标正文。
+
 ![校验器确认日历标题满足目标](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
 点击目标校验前的「上下文已压缩」，可在 DSH 侧栏查看交给校验器的工作摘要。展开「继续执行目标」可查看校验器生成的续轮提示词。主模型继续工作时只接收续轮提示词和当前目标，不会收到原始工作摘要。
