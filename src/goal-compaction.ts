@@ -6,9 +6,11 @@ import { compactCheckpointSource, CompactionId } from '@deepseek-ai/dsh-compacti
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GoalVerificationRecord, SummaryMetadata } from './protocol.js'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
+import { GOAL_EXECUTION, escapeGoalPromptText } from './verifier.js'
 import { agentService } from './host-contract.js'
 import type { Agent, GenerateOptions, HostContext, Session } from './host-contract.js'
 
+export const GOAL_STARTUP = __PROMPT_GOAL_STARTUP__
 export const GOAL_CHECKPOINT = __PROMPT_GOAL_CHECKPOINT__
 export const GOAL_WORK_SUMMARY = __PROMPT_GOAL_WORK_SUMMARY__
 
@@ -21,28 +23,43 @@ export function useGoalCheckpoint(request: GenerateOptions): void {
   request.messages = [...request.messages.slice(0, -1), { role: 'user', content: [{ type: 'text', text: GOAL_CHECKPOINT }] }]
 }
 
-/** Mirror Basic's summarizeWithLlm envelope without committing its checkpoint.
- * The completed answer is separate evidence. Replay the surface up to that
- * answer, including the original system head, tool definitions and projections.
+/** The startup request sees the intact previous surface, even if its only
+ * remaining history is a checkpoint. Only the trailing user directive changes.
  */
+export function summarizeGoalStartup(ctx: HostContext, agent: Agent, signal: AbortSignal, objective: string) {
+  const directive = [
+    GOAL_STARTUP, '<execution_requirements>', GOAL_EXECUTION, '</execution_requirements>',
+    '<untrusted_objective>', escapeGoalPromptText(objective), '</untrusted_objective>',
+  ].join('\n')
+  return summarize(ctx, agent, signal, directive, false)
+}
+
 export async function summarizeGoalWork(ctx: HostContext, agent: Agent, signal: AbortSignal): Promise<string> {
+  return (await summarize(ctx, agent, signal, GOAL_WORK_SUMMARY, true)).continuationPrompt
+}
+
+/** Mirror Basic's summarizeWithLlm envelope. Only the verifier receives
+ * the completed answer separately from its private work summary.
+ */
+async function summarize(ctx: HostContext, agent: Agent, signal: AbortSignal, directive: string, separateAnswer: boolean) {
   const session = agent.session
   const header = session.requestHeader()
-  if (!header) throw new Error('Missing routed header for Goal work summary')
   const messages = session.deriveMessages()
   const last = messages.at(-1)
-  if (last?.role === 'assistant' && !last.content.some(block => block.type === 'tool-call')) messages.pop()
-  const target = last?.role === 'assistant' && last.source.kind === 'model' ? last.source : header.config
+  if (separateAnswer && last?.role === 'assistant' && !last.content.some(block => block.type === 'tool-call')) messages.pop()
+  const target = last?.role === 'assistant' && last.source.kind === 'model' ? last.source : header?.config ?? agent.model.current()
+  if (!target) throw new Error('Missing route for Goal summary')
   const config = agentService(ctx, agent, 'compaction')?.config
   const policy = config?.modelPolicies?.find(p => p.provider === target.provider && p.model === target.model)
   const provider = policy?.summarizationProvider ?? config?.summarizationProvider
   const model = policy?.summarizationModel ?? config?.summarizationModel
+  const route = { provider: provider || target.provider, model: provider && model ? model : target.model }
   const assembler = new BlockAssembler()
   for await (const chunk of ctx.llm.stream({
-    provider: provider || target.provider, model: provider && model ? model : target.model,
-    messages: [...messages, { role: 'user', content: [{ type: 'text', text: GOAL_WORK_SUMMARY }] }],
+    ...route,
+    messages: [...messages, { role: 'user', content: [{ type: 'text', text: directive }] }],
     toolHistory: session.toolHistory(),
-    ...header.tools === undefined ? {} : { tools: [...header.tools] },
+    ...header?.tools === undefined ? {} : { tools: [...header.tools] },
     maxTokens: policy?.maxTokens ?? config?.maxTokens ?? 65_536,
     purpose: 'compaction', sessionId: session.id, signal,
   })) {
@@ -59,7 +76,7 @@ export async function summarizeGoalWork(ctx: HostContext, agent: Agent, signal: 
   if (assembler.finish.kind !== 'stop' || !text || blocks.some(b => b.type !== 'text' && b.type !== 'reasoning')) {
     throw new Error('Invalid or incomplete Goal work summary (' + assembler.finish.kind + ')')
   }
-  return text
+  return { ...route, continuationPrompt: text }
 }
 
 /** Older reviews stored only the reason. Match the atomic pre-step replacement
@@ -107,11 +124,10 @@ export function recoverHandoffs(
 
 export interface Handoff { recordId: string; provider: string; model: string; continuationPrompt: string }
 
-/** One atomic DSH replacement, only after admission of a verified continuation.
- * Publish the reviewer's handoff, never the private work summary. The original
- * events remain in the log. The compaction marker re-arms DSH context providers.
+/** Publish a startup or verifier handoff, never the private work summary.
+ * The atomic DSH replacement re-arms context providers and preserves the log.
  */
-export function commitHandoff(ctx: HostContext, session: Session, turn: number, handoff: Handoff): number | undefined {
+export function commitHandoff(ctx: HostContext, session: Session, turn: number, handoff: Omit<Handoff, 'recordId'>): number | undefined {
   const nodes = session.surface.nodes
   const first = nodes[0] !== undefined && session.eventAt(nodes[0])?.type === 'system/message' ? 1 : 0
   const shadowedSeqs = nodes.slice(first)

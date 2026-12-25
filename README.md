@@ -24,6 +24,10 @@ https://github.com/iBobby-DSH-Plugins/dsh-goal-verifier.git
 
 准备长任务时，可将 [Goal Prompt 生成指南](docs/goal-prompt-guide.md) 交给模型，结合需求生成可直接粘贴的目标正文。
 
+在已有会话中新建目标时，插件会先调用一次压缩模型，保留原请求前缀，在末尾附加执行要求和新目标，生成与当前目标相关的交接。即使只剩上次的压缩摘要也会重新整理。空白会话直接开始。压缩失败时保留历史并停止自动执行，可在排查后恢复目标。
+
+系统提示词要求主 Agent 用 TODO 工具覆盖全部目标要求、约束和验收项，按进度更新。工具不可用时在内部维护同等计划。插件不拦截工具调用，也不强制改写项目中的 TODO 文件。
+
 ![校验器确认日历标题满足目标](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
 点击目标校验前的「上下文已压缩」，可在 DSH 侧栏查看交给校验器的工作摘要。展开「继续执行目标」可查看校验器生成的续轮提示词。主模型继续工作时只接收续轮提示词和当前目标，不会收到原始工作摘要。

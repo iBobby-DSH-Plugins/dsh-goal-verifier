@@ -42,7 +42,7 @@ import type {
 } from './protocol.js'
 import { createWaitSourcesTracker } from './wait-sources.js'
 import { agentService } from './host-contract.js'
-import { recoverHandoffs, commitHandoff, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
+import { recoverHandoffs, commitHandoff, summarizeGoalStartup, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
 import { AdjustmentLog } from './adjustment-log.js'
 import { GoalAdjustments } from './goal-adjustment.js'
@@ -73,6 +73,8 @@ interface RoundAttempt extends RoundIdentity {
 interface DriverState {
   readonly agent: Agent
   readonly objective: ObjectiveDelivery
+  startupGoal?: GoalRef['id']
+  startupAbort?: AbortController
   automaticTurnGoal?: GoalRef['id']
   compactionOpen?: 'manual' | 'automatic'
   recoveredHandoffs?: ReturnType<typeof recoverHandoffs>
@@ -447,6 +449,7 @@ export function installGoalVerifierDriver(
   }
 
   function disarm(state: DriverState): void {
+    state.startupAbort?.abort()
     state.adjustments.invalidate()
     state.summaries.clear()
     abortVerification(state)
@@ -820,6 +823,7 @@ export function installGoalVerifierDriver(
 
     ctx.on('agent/disposed', ({ agent }: { agent: Agent }) => {
       const state = states.get(agent)
+      state?.startupAbort?.abort()
       state?.adjustments.invalidate()
       state?.summaries.clear()
       if (state !== undefined) abortVerification(state)
@@ -867,6 +871,9 @@ export function installGoalVerifierDriver(
       const state = stateFor(agent)
       state.needsCheckpoint = true
       state.lastIdleReply = undefined
+      state.startupAbort?.abort()
+      if (change.operation === 'create') state.startupGoal = change.ref.id
+      if (change.operation === 'clear') state.startupGoal = undefined
       state.adjustments.invalidate(change.operation === 'edit')
       if (change.operation !== 'edit' || agent.status === 'idle') state.summaries.clear()
       abortVerification(state)
@@ -890,6 +897,7 @@ export function installGoalVerifierDriver(
       const agent = ctx.agents.get(sessionId)
       const state = agent && states.get(agent)
       if (state && goal?.activation !== 'armed') {
+        state.startupAbort?.abort()
         state.adjustments.invalidate()
         state.summaries.clear()
         abortVerification(state)
@@ -1067,10 +1075,50 @@ export function installGoalVerifierDriver(
       return { ...decision, messages }
     }
 
+    // Run once per creation, including create_goal inside a tool step. Never
+    // fold claimed messages into the old history or apply a stale replacement.
+    async function prepareStartup(state: DriverState, turn: number, signal: AbortSignal): Promise<void> {
+      const { agent } = state
+      const session = agent.session
+      while (state.startupGoal && !signal.aborted) {
+        const goal = activeObjective(state)
+        if (!goal || state.startupGoal !== goal.id) return
+        const nodes = [...session.surface.nodes]
+        if (!nodes.length || (nodes.length === 1 && session.eventAt(nodes[0]!)?.type === 'system/message')) {
+          state.startupGoal = undefined
+          return
+        }
+        const controller = state.startupAbort = new AbortController()
+        const combined = AbortSignal.any([signal, controller.signal])
+        try {
+          const cancelled = new Promise<undefined>(resolve =>
+            combined.addEventListener('abort', () => resolve(undefined), { once: true }))
+          const handoff = await Promise.race([cancelled, ctx.agents.withoutInitiator(() =>
+            summarizeGoalStartup(ctx, agent, combined, goal.objective))])
+          const current = activeObjective(state)
+          if (!current || current.id !== goal.id || signal.aborted) return
+          if (current.revision !== goal.revision) continue
+          if (!handoff || combined.aborted) return
+          if (!isDeepStrictEqual(nodes, session.surface.nodes)) throw new Error('History changed during Goal startup')
+          commitHandoff(ctx, session, turn, handoff)
+          state.startupGoal = undefined
+          return
+        } catch (error) {
+          if (combined.aborted) continue
+          disarm(state)
+          throw error
+        } finally {
+          state.startupAbort = undefined
+        }
+      }
+    }
+
     ctx.on('agent/pre-step', async ({ agent, messages, signal, turn }: { agent: Agent; messages: UserMessage[]; signal: AbortSignal; turn: number }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision> => {
       const submitted = messages.find((message): message is UserMessage & { source: GoalMessageSource } =>
         isGoalRoundSource(message.source))
       if (submitted === undefined) {
+        const state = stateFor(agent)
+        if (state.startupGoal) await prepareStartup(state, turn, signal)
         const decision = await next()
         return signal.aborted ? decision : withObjective(agent, decision)
       }
@@ -1079,7 +1127,12 @@ export function installGoalVerifierDriver(
       let valid = false
       try {
         valid = validReservation(state, content, source)
+        if (valid && state.startupGoal && !state.attempt?.handoff) {
+          await prepareStartup(state, turn, signal)
+          valid = !signal.aborted && validReservation(state, content, source)
+        }
       } catch (error: unknown) {
+        valid = false
         ctx.logger.warn(`goal-verifier: pre-step check failed for agent "${agent.id}": ${renderThrown(error)}`)
         disarm(state)
       }

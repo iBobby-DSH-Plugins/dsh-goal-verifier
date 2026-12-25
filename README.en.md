@@ -24,6 +24,10 @@ Try the command below. Use `/goal pause` to pause, `/goal resume` to resume and 
 
 For longer tasks, use the [Goal prompt writing guide (Chinese)](docs/goal-prompt-guide.md) to draft the objective from your requirements.
 
+Creating a goal in an existing conversation adds one compaction request. It preserves the previous request prefix and appends the execution instructions and new objective to produce a focused handoff. Even a lone checkpoint is compacted again. Empty sessions start directly. If compaction fails, history stays intact and automatic execution stops until you resume the goal.
+
+The system prompt requires the agent to track every requirement, constraint and acceptance check with the TODO tool, updating the plan as work progresses. If the tool is unavailable, the agent keeps an internal plan. This instruction adds no tool restrictions and requires no changes to project TODO files.
+
 ![Verifier accepts the calendar headings](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
 Click “Context compacted” before the goal review to open the work summary in the DSH sidebar. Expand “Continuing goal” to read the verifier’s continuation prompt. The main model resumes with the handoff and current objective. The work summary stays out of its next request.

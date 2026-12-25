@@ -6,7 +6,7 @@ import test from 'node:test'
 import { promptDefines, reflow } from '../scripts/prompt-markdown.mjs'
 import { VERIFIER_SYSTEM_PROMPT } from '../lib/verifier-context.js'
 import { GOAL_ADJUSTMENT } from '../lib/goal-adjustment.js'
-import { GOAL_WORK_SUMMARY, GOAL_CHECKPOINT } from '../lib/goal-compaction.js'
+import { GOAL_STARTUP, GOAL_WORK_SUMMARY, GOAL_CHECKPOINT } from '../lib/goal-compaction.js'
 import { GOAL_CONTINUATION_HANDOFF, GOAL_CONTINUATION_RESUME, GOAL_EXECUTION } from '../lib/verifier.js'
 import { GOAL_EXECUTION_REPLACEMENT, GOAL_REPEATED_OBSERVATION } from '../lib/driver.js'
 import { GOAL_OBJECTIVE_CURRENT, GOAL_OBJECTIVE_TRUST, GOAL_OBJECTIVE_UPDATED } from '../lib/objective.js'
@@ -59,6 +59,7 @@ test('markdown prompt reflow removes soft wraps but preserves block structure an
 test('compiled runtime prompts match their markdown sources for every static instruction', () => {
   const expected = {
     'verifier-system': VERIFIER_SYSTEM_PROMPT,
+    'goal-startup': GOAL_STARTUP,
     'goal-checkpoint': GOAL_CHECKPOINT,
     'goal-work-summary': GOAL_WORK_SUMMARY,
     'goal-adjustment': GOAL_ADJUSTMENT,

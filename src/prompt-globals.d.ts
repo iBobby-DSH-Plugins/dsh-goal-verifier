@@ -15,3 +15,4 @@ declare const __PROMPT_GOAL_REPEATED_OBSERVATION__: string
 declare const __PROMPT_VERIFIER_SYSTEM__: string
 declare const __PROMPT_GOAL_ADJUSTMENT__: string
 declare const __PROMPT_GOAL_WORK_SUMMARY__: string
+declare const __PROMPT_GOAL_STARTUP__: string

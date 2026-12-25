@@ -22,7 +22,7 @@ import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import { AdjustmentLog, adjustmentLogPath } from '../lib/adjustment-log.js'
 import * as goalVerifier from '../lib/index.js'
-import { GOAL_CHECKPOINT, GOAL_WORK_SUMMARY, useGoalCheckpoint } from '../lib/goal-compaction.js'
+import { GOAL_STARTUP, GOAL_CHECKPOINT, GOAL_WORK_SUMMARY, useGoalCheckpoint } from '../lib/goal-compaction.js'
 
 // Direct node --test runs must neither load nor write the Desktop profile.
 const previousHome = process.env.DSH_HOME
@@ -40,6 +40,7 @@ class ScriptedAdapter extends LlmAdapter {
     this.handler = handler
     this.requests = []
   }
+  startups = []
   summaries = []
   adjustments = []
   all = []
@@ -48,6 +49,13 @@ class ScriptedAdapter extends LlmAdapter {
     if (options.purpose === 'goal-adjustment') {
       this.adjustments.push(options)
       yield* await (this.adjust?.(options) ?? textChunks('{"decision":"unchanged","objective":""}'))
+      return
+    }
+    if (options.purpose === 'compaction' && options.messages.at(-1).content[0].text.startsWith(GOAL_STARTUP)) {
+      this.startups.push(options)
+      const handoff = await (this.startup?.(options) ?? textChunks('relevant previous evidence'))
+      if (handoff instanceof Error) throw handoff
+      yield* handoff
       return
     }
     if (options.purpose === 'compaction' && options.messages.at(-1).content[0].text === GOAL_WORK_SUMMARY) {
@@ -144,6 +152,7 @@ async function createRealHarness(adapterHandler, extra = {}) {
   if (extra.subagents) ctx.provide('subagents', extra.subagents)
 
   const adapter = new ScriptedAdapter(adapterHandler)
+  adapter.startup = extra.startup
   adapter.adjust = extra.adjust
   adapter.summarize = extra.summarize
   const scope = extra.isolatedCompression ? ctx.isolate('compaction').isolate('toolResultPruner') : ctx
@@ -238,6 +247,15 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     assert.doesNotMatch(systems(adapter.requests[0]), /Active Goal execution/)
     assert.match(systems(adapter.requests[1]), /Active Goal execution/)
     assert.match(systems(adapter.requests[1]), /keep going/)
+    assert.match(systems(adapter.requests[1]), /must use the TODO tool .*covering the entire current goal/)
+    assert.match(systems(adapter.requests[1]), /every requirement, deliverable, constraint, exclusion and acceptance check/)
+    assert.match(systems(adapter.requests[1]), /Any final response ends execution/)
+    assert.equal(adapter.startups.length, 1)
+    const startup = adapter.startups[0]
+    assert.deepEqual(startup.messages.slice(0, adapter.requests[0].messages.length), adapter.requests[0].messages)
+    assert.equal(startup.messages.at(-2).role, 'tool')
+    assert.match(requestText(adapter.requests[1]), /relevant previous evidence/)
+    assert.doesNotMatch(requestText(verifierReq), /relevant previous evidence/)
     assert.match(systems(adapter.requests[1]), /take it in the same turn/)
     assert.doesNotMatch(systems(adapter.requests[1]), /round limit|round counts|automatic rounds/i)
     assert.match(systems(adapter.requests[1]), /Do not end the turn to recap a milestone/)
@@ -957,6 +975,104 @@ describe('clearing goals in a shared conversation', () => {
   })
 })
 
+describe('new goal context handoff', () => {
+  const seed = async agent => {
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'old request' }] }))
+    await agent.whenIdle()
+  }
+
+  it('preserves the entire old prefix and replaces it once before work, without leaking the directive', async () => {
+    let reviews = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose === 'goal-verifier'
+      ? ++reviews === 1 ? resumeWork() : verified() : textChunks('old answer'), {
+      compression: { maxTokens: 8096 }, isolatedCompression: true,
+    })
+    await seed(agent)
+    const before = agent.session.deriveMessages()
+    const history = agent.session.toolHistory()
+    ctx.goals.create(agent, { objective: 'new <scope> & checks' })
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(adapter.startups.length, 1)
+    const [startup] = adapter.startups
+    assert.deepEqual(startup.messages.slice(0, -1), before)
+    assert.equal(startup.messages.at(-2).role, 'assistant')
+    assert.deepEqual(startup.tools, adapter.requests[0].tools)
+    assert.deepEqual(startup.toolHistory, history)
+    assert.equal(startup.system, adapter.requests[0].system)
+    assert.equal(startup.maxTokens, 8096)
+    const tail = startup.messages.at(-1)
+    assert.equal(tail.role, 'user')
+    assert.equal(tail.source, undefined)
+    assert.match(tail.content[0].text, /# Active Goal execution.*new &lt;scope&gt; &amp; checks/s)
+    const work = adapter.requests.filter(r => !r.purpose)
+    assert.match(requestText(work[1]), /relevant previous evidence/)
+    assert.doesNotMatch(requestText(work[1]), /old request|old answer|Prepare a concise working handoff/)
+    assert.equal(objectives(work[1]).length, 1)
+    assert.match(requestText(work[2]), /finish checks/)
+    assert.doesNotMatch(requestText(work[2]), /relevant previous evidence/)
+    assert.equal(adapter.adjustments.length, 0)
+    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary').length, 2)
+  })
+
+  it('rebuilds a pending startup with the edited goal and never admits the old handoff', async () => {
+    const gate = Promise.withResolvers()
+    const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose ? verified() : textChunks('answer'), {
+      startup: opts => requestText(opts).includes('initial request') ? gate.promise : textChunks('revised handoff'),
+    })
+    await seed(agent)
+    const goal = ctx.goals.create(agent, { objective: 'initial request' })
+    await waitFor(() => adapter.startups.length)
+    ctx.goals.edit(agent, goal, { objective: 'revised scope' })
+    try {
+      assert.ok(adapter.startups[0].signal.aborted)
+      await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    } finally {
+      gate.resolve(textChunks('stale startup'))
+    }
+    assert.equal(adapter.startups.length, 2)
+    assert.equal(adapter.requests.length, 3)
+    assert.match(requestText(adapter.requests[1]), /revised handoff/)
+    assert.match(requestText(adapter.requests[1]), /revised scope/)
+    assert.doesNotMatch(requestText(adapter.requests[1]), /initial request|stale startup/)
+    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary').length, 1)
+  })
+
+  it('keeps history and disarms on invalid startup output', async () => {
+    const { ctx, agent, adapter } = await createRealHarness(() => textChunks('old answer'), {
+      startup: () => toolCallChunks('forbidden', 'get_goal', {}),
+    })
+    await seed(agent)
+    const before = agent.session.deriveMessages()
+    ctx.goals.create(agent, { objective: 'new work' })
+    await waitFor(() => ctx.goals.get(agent)?.activation === 'disarmed')
+    assert.deepEqual(agent.session.deriveMessages(), before)
+    assert.equal(adapter.requests.length, 1)
+    assert.equal(adapter.summaries.length, 0)
+  })
+
+  it('discards a delayed startup handoff on clear and starts the replacement without waiting', async () => {
+    const gate = Promise.withResolvers()
+    const { ctx, agent, adapter } = await createRealHarness(opts => opts.purpose ? verified() : textChunks('answer'), {
+      startup: opts => requestText(opts).includes('withdrawn scope') ? gate.promise : textChunks('current evidence'),
+    })
+    await seed(agent)
+    const previous = ctx.goals.create(agent, { objective: 'withdrawn scope' })
+    await waitFor(() => adapter.startups.length)
+    ctx.goals.clear(agent, previous)
+    ctx.goals.create(agent, { objective: 'replacement scope' })
+    try {
+      assert.ok(adapter.startups[0].signal.aborted)
+      await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    } finally {
+      gate.resolve(textChunks('obsolete handoff'))
+    }
+    assert.equal(adapter.startups.length, 2)
+    assert.match(requestText(adapter.requests[1]), /current evidence/)
+    assert.doesNotMatch(requestText(adapter.requests[1]), /obsolete handoff|withdrawn scope/)
+    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary').length, 1)
+  })
+})
+
 describe('goal turn-end context pressure', () => {
   it('keeps custom summarizers and durable user messages intact', () => {
     for (const message of [
@@ -1188,6 +1304,11 @@ it('delivers a goal edited during idle maintenance once the manual compaction lo
   assert.equal(ctx.goals.get(agent).roundsStarted, 1)
   const requests = adapter.requests.filter(x => !x.purpose)
   assert.equal(requests.length, 2)
+  assert.equal(adapter.startups.length, 1)
+  assert.match(requestText(adapter.startups[0]), /short checkpoint/)
+  assert.match(adapter.startups[0].messages.at(-1).content[0].text, /final scope/)
+  assert.match(requestText(requests[1]), /relevant previous evidence/)
+  assert.doesNotMatch(requestText(requests[1]), /short checkpoint/)
   assert.match(requestText(requests[1]), /final scope/)
   assert.doesNotMatch(requestText(requests[1]), /intermediate scope/)
 })
