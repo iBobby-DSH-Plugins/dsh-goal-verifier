@@ -182,6 +182,9 @@ export interface VerifierModelConfigResponse {
 export interface GoalRoundRequestPoint {
   /** Positive admitted goal-round number. */
   readonly round: number
+  /** Wall clock boundaries of the work, excluding the subsequent verifier. */
+  readonly startedAt?: number
+  readonly endedAt?: number
   /** Model requests (steps) started during this round. */
   readonly requests: number
 }
@@ -190,7 +193,9 @@ export interface GoalRoundRequestPoint {
 export interface GoalRoundRequestsProjection {
   /** Current goal identity, or null when the Session has no current goal. */
   readonly goalId: string | null
-  /** Ascending request counts for each admitted round of the current goal. */
+  /** Work in the creating turn precedes the host's numbered automatic rounds. */
+  readonly initialWork?: boolean
+  /** Ascending execution rounds of the current goal. */
   readonly rounds: readonly GoalRoundRequestPoint[]
 }
 

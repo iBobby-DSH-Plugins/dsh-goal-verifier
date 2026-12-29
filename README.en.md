@@ -58,7 +58,9 @@ Verification timelines under `$DSH_HOME/plugin/data/goal-verifier/verifications/
 
 ## Goal status in the Session panel
 
-The official Session panel now includes a Goal status section with the live goal duration, rounds used / limit, and a line chart of model requests per round. Duration includes pauses. The chart shows an empty state before the first round. Completing or clearing the goal hides the section along with the native Goal bar. Each round counts the model steps (`step/start`) it carries, and an in-progress round is counted immediately. Each new goal starts with an empty chart.
+In the Session panel, open Goal status and switch between Requests per round and Time per round. A single bar shows the first round as it runs. A line chart appears from the second round onward. Each model step (`step/start`) counts as one request. Round timing runs from the first step until work ends, excluding subsequent compaction and verification. Total goal duration includes pauses.
+
+When the model calls `create_goal`, the chart starts timing at creation and counts subsequent steps as round 1. Automatic rounds still shows the host’s budget usage, which excludes the creating turn. The section hides when the goal is completed or cleared.
 
 ## Goal adjustment logs
 

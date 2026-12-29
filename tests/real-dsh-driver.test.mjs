@@ -349,10 +349,10 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
       reason: '尚未运行测试',
     })
     await agent.whenIdle()
-    assert.deepEqual(ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests, {
-      goalId: goal.id,
-      rounds: [{ round: 1, requests: 1 }],
-    })
+    const metrics = ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests
+    assert.equal(metrics.goalId, goal.id)
+    assert.deepEqual(metrics.rounds.map(point => point.requests), [1, 1])
+    assert.ok(metrics.rounds.every(point => point.endedAt >= point.startedAt))
   })
 
   it('defers verification while a real background job runs, exposes waiting status, then verifies after job wakes agent', async () => {
@@ -570,10 +570,10 @@ describe('real DSH AgentLoop + GoalService + tool-jobs + dsh-goal-verifier E2E',
     assert.doesNotMatch(JSON.stringify(adapter.requests.at(-1).messages), /private-pending|private-finished|identical results/)
     const goal = ctx.goals.get(agent)
     assert.ok(goal)
-    assert.deepEqual(ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests, {
-      goalId: goal.id,
-      rounds: [{ round: 1, requests: 5 }],
-    })
+    const metrics = ctx.sessionProjections.getProjections(agent.session).values.goalRoundRequests
+    assert.equal(metrics.goalId, goal.id)
+    assert.deepEqual(metrics.rounds.map(point => point.requests), [5])
+    assert.ok(metrics.rounds.every(point => point.endedAt >= point.startedAt))
   })
 
   it('keeps external polling in the main turn and verifies only after the result', async () => {

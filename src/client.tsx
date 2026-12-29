@@ -17,7 +17,7 @@
  *    dedicated model and optional reasoning effort for post-turn goal
  *    verification instead of always following the current session model.
  * 4. Adds a "目标状态" section to the official Session Panel showing live goal
- *    duration, rounds used/limit, and an SVG line chart of model requests per
+ *    duration, rounds used/limit, and an SVG chart of requests or elapsed time per
  *    admitted goal round.
  * @module dsh-goal-verifier/client
  */
@@ -172,6 +172,10 @@ export const LABELS_ZH = {
   panelRoundsLabel: '轮数',
   panelDurationHint: '自目标创建以来的时间（含暂停时间）',
   panelChartTitle: '每轮请求数',
+  panelTimeTitle: '每轮耗时',
+  panelAutoRounds: '自动轮数',
+  panelTimeMax: (value: string) => `最长 ${value}`,
+  panelTimePoint: (round: number, value: string) => `第 ${round} 轮耗时 ${value}`,
   panelChartEmpty: '暂无轮次数据',
   panelChartMax: (count: number) => `最高 ${count} 次`,
   panelChartAria: (rounds: number, maxRequests: number) =>
@@ -240,11 +244,15 @@ export const LABELS_EN = {
   panelRoundsLabel: 'Rounds',
   panelDurationHint: 'Time since goal creation, including pauses',
   panelChartTitle: 'Requests per round',
+  panelTimeTitle: 'Time per round',
+  panelAutoRounds: 'Automatic rounds',
+  panelTimeMax: (value: string) => `Longest ${value}`,
+  panelTimePoint: (round: number, value: string) => `Round ${round} took ${value}`,
   panelChartEmpty: 'No rounds yet',
   panelChartMax: (count: number) => `Max ${count}`,
   panelChartAria: (rounds: number, maxRequests: number) =>
     `Line chart of requests per round: ${rounds} rounds, at most ${maxRequests} requests in one round`,
-  panelChartPoint: (round: number, requests: number) => `Round ${round}: ${requests} requests`,
+  panelChartPoint: (round: number, requests: number) => `Round ${round}: ${requests} ${requests === 1 ? 'request' : 'requests'}`,
 }
 
 export type Labels = typeof LABELS_ZH
@@ -346,7 +354,7 @@ const STYLE_CSS = [
   '.dgv-divider-panel-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary, #f3f4f6); }',
   '[data-goal-verifier-handoff] .dgv-divider-panel-text { max-height: min(40vh, 360px); overflow-y: auto; user-select: text; }',
   '.dgv-divider-panel-note { margin: 0; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.72)); }',
-  /* Official Session Panel section: goal duration, rounds and per-round request line chart. */
+  /* Official Session Panel section: goal duration, rounds and per-round metrics. */
   '.dgv-goal-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 0 6px 2px; color: var(--dsw-alias-label-primary, #f3f4f6); }',
   '.dgv-goal-panel-summary { display: flex; flex-direction: column; min-width: 0; }',
   '.dgv-goal-panel-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; min-height: 28px; padding: 4px 0; box-sizing: border-box; }',
@@ -355,8 +363,11 @@ const STYLE_CSS = [
   '.dgv-goal-panel-value { min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary, #f3f4f6); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }',
   '.dgv-goal-panel-limit { font-weight: 400; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
   '.dgv-goal-panel-chart { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }',
-  '.dgv-goal-panel-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }',
-  '.dgv-goal-panel-chart-title { margin: 0; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.78)); }',
+  '.dgv-goal-panel-chart-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }',
+  '.dgv-goal-metrics { display: flex; padding: 2px; gap: 2px; background: var(--dsw-alias-settings-card-fill, rgba(128,128,128,0.1)); border-radius: 8px; }',
+  '.dgv-goal-metrics button { font: inherit; font-size: 12px; line-height: 18px; padding: 4px 7px; cursor: pointer; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); }',
+  '.dgv-goal-metrics button[aria-pressed=true] { background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,0.15)); box-shadow: 0 1px 3px rgba(0,0,0,0.12); color: var(--dsw-alias-label-primary); font-weight: 600; }',
+  '.dgv-goal-metrics button:focus-visible { outline: 2px solid currentColor; }',
   '.dgv-goal-panel-chart-max { flex: none; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); font-variant-numeric: tabular-nums; }',
   '.dgv-goal-chart-svg { display: block; width: 100%; height: auto; overflow: visible; color: var(--dsw-alias-brand-primary, #4d6bfe); }',
   '.dgv-goal-chart-grid { stroke: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); stroke-width: 0.75; }',
@@ -876,54 +887,62 @@ function normalizeGoalRounds(rounds: readonly GoalRoundRequestPoint[] | undefine
     const requests = nonNegativeInteger(point?.requests)
     if (round === undefined || requests === undefined) { changed = true; continue }
     if (round !== point.round || requests !== point.requests) changed = true
-    valid.push({ round, requests })
+    valid.push({ ...point, round, requests })
   }
   if (!changed) return rounds
   return valid.sort((a, b) => a.round - b.round)
 }
 
-/** One plotted request count in the chart viewBox. */
-export interface GoalRequestChartPoint extends GoalRoundRequestPoint {
+/** One plotted metric in the chart viewBox. */
+export interface GoalChartPoint {
+  readonly round: number
+  readonly value: number
   readonly x: number
   readonly y: number
 }
 
-/** Precomputed SVG geometry for the per-round request line chart. */
-export interface GoalRequestsChartGeometry {
+/** Precomputed SVG geometry for the per-round chart. */
+export interface GoalChartGeometry {
   readonly width: number
   readonly height: number
   readonly left: number
   readonly right: number
   readonly baseline: number
-  readonly points: readonly GoalRequestChartPoint[]
+  readonly points: readonly GoalChartPoint[]
   readonly linePath: string
   readonly areaPath: string
   readonly yTicks: readonly { readonly value: number; readonly y: number; readonly mid: boolean }[]
   readonly xTicks: readonly { readonly round: number; readonly x: number }[]
-  readonly maxRequests: number
+  readonly maxValue: number
 }
 
 /** Build the chart path, points, ticks and baseline for the current round counts. */
-export function buildGoalRequestsChart(
+export function buildGoalChart(
   rounds: readonly GoalRoundRequestPoint[],
+  metric: 'requests' | 'time',
+  now: number,
   width = 280,
   height = 116,
-): GoalRequestsChartGeometry {
-  const points = normalizeGoalRounds(rounds)
-  const left = 24
+): GoalChartGeometry {
+  const points = normalizeGoalRounds(rounds).flatMap(point => {
+    if (metric === 'requests') return [{ round: point.round, value: point.requests }]
+    if (point.startedAt === undefined) return []
+    return [{ round: point.round, value: Math.max(0, (point.endedAt ?? now) - point.startedAt) }]
+  })
+  const left = metric === 'time' ? 58 : 30
   const right = 10
   const top = 10
   const bottom = 22
   const plotWidth = Math.max(1, width - left - right)
   const plotHeight = Math.max(1, height - top - bottom)
   const baseline = top + plotHeight
-  const maxRequests = points.length === 0 ? 0 : Math.max(...points.map(point => point.requests))
-  const scaleMax = Math.max(1, maxRequests)
-  const plotted: GoalRequestChartPoint[] = points.map((point, index) => ({
+  const maxValue = points.length === 0 ? 0 : Math.max(...points.map(point => point.value))
+  const scaleMax = Math.max(1, maxValue)
+  const plotted: GoalChartPoint[] = points.map((point, index) => ({
     round: point.round,
-    requests: point.requests,
+    value: point.value,
     x: points.length === 1 ? left + plotWidth / 2 : left + (plotWidth * index) / (points.length - 1),
-    y: baseline - (point.requests / scaleMax) * plotHeight,
+    y: baseline - (point.value / scaleMax) * plotHeight,
   }))
   const linePath = plotted.map((point, index) =>
     `${index === 0 ? 'M' : 'L'}${point.x.toFixed(1)} ${point.y.toFixed(1)}`,
@@ -934,12 +953,12 @@ export function buildGoalRequestsChart(
     ? `${linePath} L${last.x.toFixed(1)} ${baseline.toFixed(1)} L${first.x.toFixed(1)} ${baseline.toFixed(1)} Z`
     : ''
   const yTicks: { readonly value: number; readonly y: number; readonly mid: boolean }[] = []
-  if (maxRequests === 0) {
+  if (maxValue === 0) {
     yTicks.push({ value: 0, y: baseline, mid: false })
   } else {
-    yTicks.push({ value: maxRequests, y: top, mid: false })
-    const mid = Math.ceil(maxRequests / 2)
-    if (mid > 0 && mid < maxRequests) {
+    yTicks.push({ value: maxValue, y: top, mid: false })
+    const mid = Math.ceil(maxValue / 2)
+    if (mid > 0 && mid < maxValue && (metric === 'requests' || mid >= 1000)) {
       yTicks.push({ value: mid, y: baseline - (mid / scaleMax) * plotHeight, mid: true })
     }
     yTicks.push({ value: 0, y: baseline, mid: false })
@@ -958,18 +977,17 @@ export function buildGoalRequestsChart(
     const point = plotted[index]
     return point === undefined ? [] : [{ round: point.round, x: point.x }]
   })
-  return { width, height, left, right, baseline, points: plotted, linePath, areaPath, yTicks, xTicks, maxRequests }
+  return { width, height, left, right, baseline, points: plotted, linePath, areaPath, yTicks, xTicks, maxValue }
 }
 
-/** SVG line chart of requests per goal round with theme-token styling and an accessible label. */
-export function GoalRequestsChart({
-  rounds,
-  labels,
-}: {
-  readonly rounds: readonly GoalRoundRequestPoint[]
+function GoalRoundChart({ geometry, labels, time }: {
+  readonly geometry: GoalChartGeometry
   readonly labels: Labels
+  readonly time: boolean
 }) {
-  const geometry = buildGoalRequestsChart(rounds)
+  const describe = (point: GoalChartPoint) => time
+    ? labels.panelTimePoint(point.round, formatGoalDuration(point.value))
+    : labels.panelChartPoint(point.round, point.value)
   const pointCount = geometry.points.length
   if (pointCount === 0) return <p className="dgv-goal-chart-empty">{labels.panelChartEmpty}</p>
   const lastIndex = pointCount - 1
@@ -979,7 +997,7 @@ export function GoalRequestsChart({
       viewBox={`0 0 ${geometry.width} ${geometry.height}`}
       preserveAspectRatio="xMidYMid meet"
       role="img"
-      aria-label={labels.panelChartAria(pointCount, geometry.maxRequests)}
+      aria-label={time ? geometry.points.map(describe).join(', ') : labels.panelChartAria(pointCount, geometry.maxValue)}
       data-goal-verifier-chart
     >
       {geometry.yTicks.map((tick) => (
@@ -992,12 +1010,17 @@ export function GoalRequestsChart({
             y2={tick.y}
           />
           <text className="dgv-goal-chart-axis-label" x={geometry.left - 5} y={tick.y} textAnchor="end" dominantBaseline="middle">
-            {tick.value}
+            {time ? tick.value === 0 ? '0s' : formatGoalDuration(tick.value) : tick.value}
           </text>
         </g>
       ))}
       {geometry.areaPath !== '' ? <path className="dgv-goal-chart-area" d={geometry.areaPath} /> : null}
-      <path className="dgv-goal-chart-line" d={geometry.linePath} />
+      {pointCount === 1 && geometry.points[0] ? (
+        <rect x={geometry.points[0].x - 12} y={geometry.points[0].y} width={24}
+          height={geometry.baseline - geometry.points[0].y} rx={4} fill="currentColor" opacity={0.3}>
+          <title>{describe(geometry.points[0])}</title>
+        </rect>
+      ) : <path className="dgv-goal-chart-line" d={geometry.linePath} />}
       {geometry.points.map((point, index) => (
         <circle
           key={`${point.round}:${index}`}
@@ -1006,7 +1029,7 @@ export function GoalRequestsChart({
           cy={point.y}
           r={index === lastIndex ? 2.8 : 2}
         >
-          <title>{labels.panelChartPoint(point.round, point.requests)}</title>
+          <title>{describe(point)}</title>
         </circle>
       ))}
       {geometry.xTicks.map((tick, index) => (
@@ -1029,18 +1052,21 @@ export function GoalStatusPanelView({
   labels,
   goal,
   rounds,
+  initialWork,
   now,
 }: {
   readonly labels: Labels
   readonly goal: GoalPanelGoal
+  readonly initialWork?: boolean
   readonly rounds: readonly GoalRoundRequestPoint[]
   readonly now: number
 }) {
   // The panel can outlive every divider and dock badge, or mount without either.
   React.useLayoutEffect(acquireStyles, [])
-  const visibleRounds = normalizeGoalRounds(rounds)
+  const [metric, setMetric] = useState<'requests' | 'time'>('requests')
+  const time = metric === 'time'
+  const geometry = buildGoalChart(rounds, metric, now)
   const duration = formatGoalDuration(goalDurationMs(goal, now))
-  const maxRequests = visibleRounds.length === 0 ? 0 : Math.max(...visibleRounds.map(point => point.requests))
   return (
     <div className="dgv-goal-panel" data-goal-verifier-panel data-goal-phase={goal.phase}>
       <div className="dgv-goal-panel-summary">
@@ -1049,7 +1075,7 @@ export function GoalStatusPanelView({
           <span className="dgv-goal-panel-value" title={labels.panelDurationHint}>{duration}</span>
         </div>
         <div className="dgv-goal-panel-row" data-goal-verifier-metric="rounds">
-          <span className="dgv-goal-panel-label">{labels.panelRoundsLabel}</span>
+          <span className="dgv-goal-panel-label">{initialWork ? labels.panelAutoRounds : labels.panelRoundsLabel}</span>
           <span className="dgv-goal-panel-value">
             {goal.roundsStarted}
             <span className="dgv-goal-panel-limit">{` / ${goal.maxGoalRounds}`}</span>
@@ -1058,12 +1084,17 @@ export function GoalStatusPanelView({
       </div>
       <div className="dgv-goal-panel-chart">
         <div className="dgv-goal-panel-chart-head">
-          <h3 className="dgv-goal-panel-chart-title">{labels.panelChartTitle}</h3>
-          {visibleRounds.length > 0 ? (
-            <span className="dgv-goal-panel-chart-max">{labels.panelChartMax(maxRequests)}</span>
-          ) : null}
+          <div className="dgv-goal-metrics" role="group" aria-label={labels.panelTitle}>
+            <button type="button" aria-pressed={!time} onClick={() => setMetric('requests')}>{labels.panelChartTitle}</button>
+            <button type="button" aria-pressed={time} onClick={() => setMetric('time')}>{labels.panelTimeTitle}</button>
+          </div>
+          {geometry.points.length > 0 && (
+            <span className="dgv-goal-panel-chart-max">
+              {time ? labels.panelTimeMax(formatGoalDuration(geometry.maxValue)) : labels.panelChartMax(geometry.maxValue)}
+            </span>
+          )}
         </div>
-        <GoalRequestsChart rounds={visibleRounds} labels={labels} />
+        <GoalRoundChart geometry={geometry} labels={labels} time={time} />
       </div>
     </div>
   )
@@ -1074,7 +1105,7 @@ interface SessionPanelSectionSlotProps extends DockSlotProps {
   readonly dismissOverlay?: () => void
 }
 
-/** Session Panel section: live goal duration, round count, and per-round request line chart. */
+/** Session Panel section: live goal duration, round count, and per-round metrics. */
 export function GoalStatusPanelSection({ useProjection }: SessionPanelSectionSlotProps) {
   const labels = useActiveLabels()
   const goalProjection = useProjection ? useProjection<GoalProjectionValue>('goal') : undefined
@@ -1094,7 +1125,8 @@ export function GoalStatusPanelSection({ useProjection }: SessionPanelSectionSlo
   }, [goalId])
   if (goal === null) return null
   const rounds = requestsProjection?.goalId === goal.id ? requestsProjection.rounds : EMPTY_GOAL_ROUNDS
-  return <GoalStatusPanelView labels={labels} goal={goal} rounds={rounds} now={now} />
+  return <GoalStatusPanelView labels={labels} goal={goal} rounds={rounds} now={now}
+    initialWork={requestsProjection?.goalId === goal.id && requestsProjection.initialWork} />
 }
 
 function GoalMarkerIcon() {

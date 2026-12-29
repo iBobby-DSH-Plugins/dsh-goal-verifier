@@ -54,7 +54,7 @@ describe('Goal Session Panel projection and view', () => {
   it('attributes step requests to goal rounds across turns and resets for a new goal', () => {
     const definition = goalVerifier.goalRoundRequestsProjectionDefinition
     assert.equal(definition.key, 'goalRoundRequests')
-    assert.equal(definition.stateVersion, 1)
+    assert.equal(definition.stateVersion, 2)
     assert.equal(definition.wire.summary, false)
 
     let seq = 0
@@ -72,14 +72,14 @@ describe('Goal Session Panel projection and view', () => {
     apply('step/start', { turn: 1, step: 1 })
     assert.equal(state.view, emptyView, 'a step before any goal round must not change the client view')
     apply('user/message', goalMessage('g1', 1))
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 1 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 1 }])
 
     const beforeUnrelated = state
     assert.equal(apply('assistant/message', { turn: 1, step: 1 }), beforeUnrelated)
     apply('step/end', { turn: 1, step: 1 })
     apply('step/start', { turn: 1, step: 2 })
     apply('step/end', { turn: 1, step: 2 })
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 2 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 2 }])
 
     // Human work in a later turn must not be charged to the previous goal round.
     apply('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -87,16 +87,16 @@ describe('Goal Session Panel projection and view', () => {
     apply('step/start', { turn: 2, step: 1 })
     apply('step/end', { turn: 2, step: 1 })
     apply('turn/end', { turn: 2, reason: { kind: 'completed' } })
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 2 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 2 }])
 
     apply('turn/start', { turn: 3 })
     apply('step/start', { turn: 3, step: 1 })
     apply('user/message', goalMessage('g1', 2))
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 2 }, { round: 2, requests: 1 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 2 }, { round: 2, requests: 1 }])
     apply('step/end', { turn: 3, step: 1 })
     apply('step/start', { turn: 3, step: 2 })
     apply('step/end', { turn: 3, step: 2 })
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 2 }, { round: 2, requests: 2 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 2 }, { round: 2, requests: 2 }])
 
     // Editing/completing the same goal keeps the accumulated rounds and reuses the same view reference.
     const beforeEdit = state.view
@@ -130,9 +130,40 @@ describe('Goal Session Panel projection and view', () => {
     apply('user/message', goalMessage('g1', 1))
     apply('step/end', { turn: 1, step: 1 })
     apply('step/start', { turn: 1, step: 2 })
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 2 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 2 }])
     apply('user/message', goalMessage('g1', 2))
-    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 1 }, { round: 2, requests: 1 }])
+    assert.deepEqual(state.view.rounds.map(({ round, requests }) => ({ round, requests })), [{ round: 1, requests: 1 }, { round: 2, requests: 1 }])
+  })
+
+  it('shows the live creating turn, then freezes it before the first automatic round', () => {
+    const client = loadClientBundle()
+    const definition = goalVerifier.goalRoundRequestsProjectionDefinition
+    let state = definition.init()
+    const apply = (time, type, data) => {
+      state = definition.apply(state, { time, type, data })
+    }
+    apply(500, 'step/start', { turn: 1, step: 1 })
+    apply(1000, 'goal/change', goalChange('g1', 'create', 1, 'active', 0, 1000))
+    apply(1200, 'step/end', { turn: 1, step: 1 })
+    apply(1500, 'step/start', { turn: 1, step: 2 })
+    assert.deepEqual(state.view.rounds, [{ round: 1, requests: 1, startedAt: 1000 }])
+    assert.equal(state.view.initialWork, true)
+    const render = () => renderToStaticMarkup(React.createElement(client.GoalStatusPanelSection, {
+      useProjection: key => key === 'goal' ? goalChange('g1', 'create', 1, 'active', 0, 1000) : state.view,
+    }))
+    assert.match(render(), /Automatic rounds.*aria-pressed="true">Requests per round.*aria-pressed="false">Time per round.*<rect.*Round 1: 1 request/)
+    const times = now => Array.from(client.buildGoalChart(state.view.rounds, 'time', now).points, p => p.value)
+    assert.deepEqual(times(3500), [2500])
+    apply(4000, 'turn/end', { turn: 1 })
+    assert.deepEqual(times(8000), [3000])
+    apply(9000, 'step/start', { turn: 2, step: 1 })
+    apply(9500, 'user/message', goalMessage('g1', 1))
+    assert.deepEqual(times(11000), [3000, 2000])
+    assert.deepEqual(state.view.rounds.map(p => p.requests), [1, 1])
+    state = definition.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+    apply(13000, 'turn/end', { turn: 2 })
+    assert.deepEqual(times(90000), [3000, 4000])
+    assert.equal(definition.wire.viewSchema.safeParse(state.view).success, true)
   })
 
   it('hides the section on completion or clear even when the other projection is stale', () => {
@@ -221,8 +252,8 @@ describe('Goal Session Panel projection and view', () => {
     assert.match(html, /每轮请求数折线图：共 3 轮，单轮最多 5 次请求/)
     assert.match(html, /第 3 轮：2 次请求/)
 
-    const geometry = client.buildGoalRequestsChart(rounds)
-    assert.equal(geometry.maxRequests, 5)
+    const geometry = client.buildGoalChart(rounds, 'requests', 66000)
+    assert.equal(geometry.maxValue, 5)
     assert.equal(geometry.points.length, 3)
     assert.ok(geometry.linePath.startsWith('M'))
     assert.ok(geometry.areaPath.endsWith('Z'))
