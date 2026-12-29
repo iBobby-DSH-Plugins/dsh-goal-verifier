@@ -13,7 +13,7 @@
  *    outcomes with click-to-expand summary details, backed by a shared
  *    reference-counted per-session SSE/status store.
  * 3. Mounts a "目标检验模型" (Goal verification model) card in
- *    settings.models.footer (bottom of Settings -> Models) so users can pick a
+ *    plugins.bundle.config (Goal Runner settings) so users can pick a
  *    dedicated model and optional reasoning effort for post-turn goal
  *    verification instead of always following the current session model.
  * 4. Adds a "目标状态" section to the official Session Panel showing live goal
@@ -24,6 +24,7 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
+import { Button, IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { GOAL_START } from './protocol.js'
 import type {
   GoalVerificationOutcome,
@@ -147,10 +148,8 @@ export const LABELS_ZH = {
   modelRefreshButton: '刷新',
   modelRetryButton: '重试',
   modelLoading: '正在加载可用模型列表…',
-  modelEmpty: '暂无可用模型，请先在上方配置至少一个模型提供商。',
+  modelEmpty: '暂无可用模型。请先配置模型提供商，然后刷新列表。',
   modelPartialProviders: (names: string) => `部分供应商模型列表暂不可用：${names}`,
-  modelSaving: '正在保存…',
-  modelSaved: '已保存',
   modelLoadError: '无法读取目标检验模型配置',
   modelSaveError: '保存目标检验模型配置失败',
   verifyIteration: (count: number) => `第 ${count} 次迭代`,
@@ -213,16 +212,14 @@ export const LABELS_EN = {
   modelEffortLoading: 'Loading supported reasoning efforts…',
   modelUnavailableOption: (provider: string, model: string) => `${provider} / ${model} (unavailable)`,
   modelUnavailableWarn: (provider: string, model: string) =>
-    `The selected model ${provider} / ${model} is not in the currently enabled providers. Switch models or enable its provider above.`,
+    `The selected model ${provider} / ${model} is not in the currently enabled providers. Switch models or enable its provider.`,
   modelEffortUnsupportedOption: (effort: string) => `${effort} (not advertised)`,
   modelResetButton: 'Use session model',
   modelRefreshButton: 'Refresh',
   modelRetryButton: 'Retry',
   modelLoading: 'Loading available models…',
-  modelEmpty: 'No configured models are available yet. Add a provider above first.',
+  modelEmpty: 'No models are available. Configure a model provider, then refresh the list.',
   modelPartialProviders: (names: string) => `Model lists unavailable for: ${names}`,
-  modelSaving: 'Saving…',
-  modelSaved: 'Saved',
   modelLoadError: 'Failed to load goal verification model settings',
   modelSaveError: 'Failed to save goal verification model settings',
   verifyIteration: (count: number) => `Iteration ${count}`,
@@ -303,31 +300,21 @@ const STYLE_CSS = [
   '.dgv-tag { flex: none; padding: 0 6px; height: 18px; line-height: 18px; border-radius: 999px; font-size: 11px; font-weight: 500; background: var(--dsw-alias-interactive-bg-active, rgba(255,255,255,0.1)); color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.82)); }',
   '.dgv-item-title { flex: 1; min-width: 0; font-weight: 500; color: var(--dsw-alias-label-primary, #f3f4f6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
   '.dgv-item-meta { font-size: 11px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
-  /* Settings -> Models footer card: mirrors native ModelsSection rowCard tokens */
-  '.dgv-settings-card { box-sizing: border-box; width: 100%; border: 0.5px solid var(--dsw-alias-settings-card-stroke, rgba(255,255,255,0.12)); background: var(--dsw-alias-settings-card-fill, rgba(255,255,255,0.03)); border-radius: var(--dsw-radius-xl, 12px); padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; color: var(--dsw-alias-label-primary, #f3f4f6); }',
-  '.dgv-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }',
-  '.dgv-settings-identity { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }',
-  '.dgv-settings-title { margin: 0; font-size: 14px; line-height: 22px; font-weight: 500; color: var(--dsw-alias-label-primary, #f3f4f6); }',
-  '.dgv-settings-tag { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 1px 7px; border: 0.5px solid var(--dsw-alias-border-l3, rgba(255,255,255,0.16)); border-radius: var(--dsw-radius-xs, 6px); font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.72)); }',
+  '.dgv-settings-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary); }',
+  '.dgv-settings-head, .dgv-settings-identity, .dgv-settings-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }',
+  '.dgv-settings-head { justify-content: space-between; }',
+  '.dgv-settings-title { margin: 0; font-size: 13px; line-height: 1.5; font-weight: 600; }',
+  '.dgv-settings-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }',
   '.dgv-settings-status-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }',
   '.dgv-settings-status-dot-ok { background: var(--dsw-alias-state-success-primary, #22c55e); }',
   '.dgv-settings-status-dot-warn { background: var(--dsw-alias-state-warn-label, #f59e0b); }',
-  '.dgv-settings-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }',
-  '.dgv-settings-btn { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 10px; border-radius: var(--dsw-radius-md, 8px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(255,255,255,0.16)); background: transparent; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.82)); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; transition: background 120ms ease, color 120ms ease, border-color 120ms ease; }',
-  '.dgv-settings-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.08)); color: var(--dsw-alias-label-primary, #fff); border-color: var(--dsw-alias-border-l3, rgba(255,255,255,0.24)); }',
-  '.dgv-settings-btn:disabled { opacity: 0.45; cursor: not-allowed; }',
-  '.dgv-settings-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
-  '.dgv-settings-fields { display: flex; flex-direction: column; gap: 12px; }',
-  '.dgv-settings-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }',
-  '.dgv-settings-label { font-size: 12px; line-height: 18px; font-weight: 500; color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.78)); }',
-  '.dgv-settings-select { box-sizing: border-box; width: 100%; min-height: 36px; padding: 7px 10px; border-radius: var(--dsw-radius-md, 8px); border: 0.5px solid var(--dsw-alias-border-l2, rgba(255,255,255,0.14)); background: var(--dsw-alias-bg-module-platform, rgba(255,255,255,0.05)); color: var(--dsw-alias-label-primary, #f3f4f6); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; outline: none; transition: border-color 120ms ease, background 120ms ease; }',
-  '.dgv-settings-select:hover:not(:disabled) { border-color: var(--dsw-alias-border-l3, rgba(255,255,255,0.24)); }',
-  '.dgv-settings-select:focus-visible { border-color: var(--dsw-alias-brand-primary, #4d6bfe); }',
-  '.dgv-settings-select:disabled { opacity: 0.55; cursor: not-allowed; }',
-  '.dgv-settings-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-height: 18px; }',
+  '.dgv-settings-fields { display: flex; flex-direction: column; gap: 16px; }',
+  '.dgv-settings-field { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-width: 0; }',
+  '.dgv-settings-field > * { min-width: 0; max-width: 100%; }',
+  '.dgv-settings-label { font-size: 13px; line-height: 1.5; font-weight: 500; }',
+  '.dgv-settings-choice { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
   '.dgv-settings-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.58)); }',
   '.dgv-settings-warn { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label, #f59e0b); }',
-  '.dgv-settings-saved { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-success-primary, #22c55e); }',
   '.dgv-settings-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary, #ef4444); display: flex; align-items: center; gap: 8px; }',
   /* In-conversation ZCode-style goal verification divider (order: 99 places it below MessageIconActions in TurnTailNodeView) */
   '.dgv-turn-dividers { order: 99; display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; margin-top: -2px; }',
@@ -1465,12 +1452,40 @@ export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotP
   )
 }
 
-/** Pure presentational card for Settings -> Models footer (also unit-testable in SSR). */
+function ModelSettingMenu({ label, value, items, disabled, select }: {
+  label: string
+  value: string
+  items: MenuEntry[]
+  disabled: boolean
+  select: (id: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const current = items.find(item => item.id === value)
+  const text = current && 'label' in current ? current.label : value
+  return (
+    <div className="dgv-settings-field">
+      <span className="dgv-settings-label">{label}</span>
+      <Menu portal align="end" items={items} selectedId={value} open={open && !disabled}
+        onClose={() => setOpen(false)}
+        onSelect={id => {
+          setOpen(false)
+          if (id !== value) select(id)
+        }}
+        anchor={<Button type="button" variant="outline" disabled={disabled}
+          aria-haspopup="menu" aria-expanded={open && !disabled} aria-label={label}
+          style={{ maxWidth: '100%', minWidth: 0 }} onClick={() => setOpen(!open)}>
+          <span className="dgv-settings-choice">{text}</span>
+          <IconChevronDownOutlineRegular size={14} />
+        </Button>} />
+    </div>
+  )
+}
+
+/** Pure presentational card for Goal Runner settings (also unit-testable in SSR). */
 export function GoalVerifierModelCardView({
   labels,
   loading,
   saving,
-  savedNotice,
   error,
   selection,
   providers,
@@ -1484,7 +1499,6 @@ export function GoalVerifierModelCardView({
   readonly labels: Labels
   readonly loading: boolean
   readonly saving: boolean
-  readonly savedNotice: boolean
   readonly error: string
   readonly selection: VerifierModelSelection
   readonly providers: readonly VerifierCatalogProvider[]
@@ -1508,8 +1522,21 @@ export function GoalVerifierModelCardView({
     || effortOptions.some(e => e.id === selection.reasoningEffort)
   const showEffortField = isCustom && (loadingEfforts || effortOptions.length > 0 || selection.reasoningEffort.length > 0)
 
-  const modelSelectId = 'dgv-verifier-model-select'
-  const effortSelectId = 'dgv-verifier-effort-select'
+  const models: MenuEntry[] = [{ id: '', label: labels.modelFollowOption }]
+  if (isCustom && !routeAvailable)
+    models.push({ id: selectedKey, label: labels.modelUnavailableOption(selection.provider, selection.model), disabled: true })
+  for (const provider of providersWithModels) {
+    models.push({ id: 'provider:' + provider.id, type: 'label', text: provider.name })
+    for (const model of provider.models)
+      models.push({ id: encodeModelKey(provider.id, model.id), label: provider.name + ' / ' + (model.name || model.id) })
+  }
+  const effortItems: MenuEntry[] = [{
+    id: '',
+    label: defaultEffortLabel ? labels.modelEffortDefaultWith(defaultEffortLabel) : labels.modelEffortDefault,
+  }]
+  if (!selectedEffortKnown)
+    effortItems.push({ id: selection.reasoningEffort, label: labels.modelEffortUnsupportedOption(selection.reasoningEffort), disabled: true })
+  for (const opt of effortOptions) effortItems.push({ id: opt.id, label: opt.name || opt.id })
 
   return (
     <section
@@ -1540,27 +1567,27 @@ export function GoalVerifierModelCardView({
         </div>
         <div className="dgv-settings-actions">
           {isCustom ? (
-            <button
+            <Button
               type="button"
-              className="dgv-settings-btn"
+              variant="outline" size="sm"
               disabled={loading || saving}
               onClick={onResetFollow}
             >
               {labels.modelResetButton}
-            </button>
+            </Button>
           ) : null}
-          <button
+          <Button
             type="button"
-            className="dgv-settings-btn"
+            variant="outline" size="sm"
             disabled={loading || saving}
             onClick={onRefresh}
           >
             {labels.modelRefreshButton}
-          </button>
+          </Button>
         </div>
       </div>
 
-      <p className="dgv-settings-desc">
+      <p className="dgv-settings-note">
         {isCustom ? labels.modelCardDescCustom : labels.modelCardDescFollow}
       </p>
 
@@ -1568,72 +1595,12 @@ export function GoalVerifierModelCardView({
         <p className="dgv-settings-note" role="status">{labels.modelLoading}</p>
       ) : (
         <div className="dgv-settings-fields">
-          <div className="dgv-settings-field">
-            <label htmlFor={modelSelectId} className="dgv-settings-label">
-              {labels.modelSelectLabel}
-            </label>
-            <select
-              id={modelSelectId}
-              className="dgv-settings-select"
-              value={selectedKey}
-              disabled={loading || saving}
-              onChange={(event) => onSelectModelKey(event.target.value)}
-            >
-              <option value="">{labels.modelFollowOption}</option>
-              {isCustom && !routeAvailable ? (
-                <option value={selectedKey} disabled>
-                  {labels.modelUnavailableOption(selection.provider, selection.model)}
-                </option>
-              ) : null}
-              {providersWithModels.map((provider) => (
-                <optgroup key={provider.id} label={provider.name}>
-                  {provider.models.map((model) => {
-                    const key = encodeModelKey(provider.id, model.id)
-                    return (
-                      <option key={key} value={key}>
-                        {`${provider.name} / ${model.name || model.id}`}
-                      </option>
-                    )
-                  })}
-                </optgroup>
-              ))}
-            </select>
-          </div>
-
-          {showEffortField ? (
-            <div className="dgv-settings-field">
-              <label htmlFor={effortSelectId} className="dgv-settings-label">
-                {labels.modelEffortLabel}
-              </label>
-              {loadingEfforts && effortOptions.length === 0 ? (
-                <p className="dgv-settings-note" role="status">{labels.modelEffortLoading}</p>
-              ) : (
-                <select
-                  id={effortSelectId}
-                  className="dgv-settings-select"
-                  value={selection.reasoningEffort}
-                  disabled={loading || saving || loadingEfforts}
-                  onChange={(event) => onSelectEffort(event.target.value)}
-                >
-                  <option value="">
-                    {defaultEffortLabel
-                      ? labels.modelEffortDefaultWith(defaultEffortLabel)
-                      : labels.modelEffortDefault}
-                  </option>
-                  {!selectedEffortKnown ? (
-                    <option value={selection.reasoningEffort} disabled>
-                      {labels.modelEffortUnsupportedOption(selection.reasoningEffort)}
-                    </option>
-                  ) : null}
-                  {effortOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.name || opt.id}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          ) : null}
+          <ModelSettingMenu label={labels.modelSelectLabel} value={selectedKey} items={models}
+            disabled={loading || saving} select={onSelectModelKey} />
+          {showEffortField && (loadingEfforts && effortOptions.length === 0
+            ? <p className="dgv-settings-note" role="status">{labels.modelEffortLoading}</p>
+            : <ModelSettingMenu label={labels.modelEffortLabel} value={selection.reasoningEffort} items={effortItems}
+                disabled={loading || saving || loadingEfforts} select={onSelectEffort} />)}
         </div>
       )}
 
@@ -1653,20 +1620,12 @@ export function GoalVerifierModelCardView({
         </p>
       ) : null}
 
-      {error || saving || savedNotice ? (
-        <div className="dgv-settings-meta">
-          {error ? (
-            <div className="dgv-settings-error" role="alert">
-              <span>{error}</span>
-              <button type="button" className="dgv-settings-btn" onClick={onRefresh}>
-                {labels.modelRetryButton}
-              </button>
-            </div>
-          ) : saving ? (
-            <p className="dgv-settings-note" role="status">{labels.modelSaving}</p>
-          ) : savedNotice ? (
-            <p className="dgv-settings-saved" role="status">{labels.modelSaved}</p>
-          ) : null}
+      {error ? (
+        <div className="dgv-settings-error" role="alert">
+          <span>{error}</span>
+          <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
+            {labels.modelRetryButton}
+          </Button>
         </div>
       ) : null}
     </section>
@@ -1686,7 +1645,6 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
     const labels = useActiveLabels()
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
-    const [savedNotice, setSavedNotice] = useState(false)
     const [error, setError] = useState('')
     const [selection, setSelection] = useState<VerifierModelSelection>(DEFAULT_SELECTION)
     const [providers, setProviders] = useState<readonly VerifierCatalogProvider[]>([])
@@ -1697,7 +1655,6 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
     const saveSeqRef = useRef(0)
     const confirmedSelectionRef = useRef<VerifierModelSelection>(DEFAULT_SELECTION)
     const confirmedEffortsRef = useRef<VerifierModelEfforts | null>(null)
-    const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const effortAbortRef = useRef<AbortController | null>(null)
     const mountedRef = useRef(true)
 
@@ -1706,13 +1663,12 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
       const releaseStyles = acquireStyles()
       return () => {
         mountedRef.current = false
-        if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current)
         effortAbortRef.current?.abort()
         releaseStyles()
       }
     }, [])
 
-    // Auto-refresh catalog when providers or settings change above on the Models page.
+    // Refresh the catalog when providers or settings change.
     useEffect(() => {
       if (typeof remoteBus?.$on !== 'function') return
       const trigger = () => setReloadTick(v => v + 1)
@@ -1751,15 +1707,6 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
       return () => controller.abort()
     }, [reloadTick, labels.modelLoadError])
 
-    const flashSaved = useCallback(() => {
-      if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current)
-      setSavedNotice(true)
-      savedTimerRef.current = setTimeout(() => {
-        savedTimerRef.current = null
-        if (mountedRef.current) setSavedNotice(false)
-      }, 2200)
-    }, [])
-
     const persistSelection = useCallback((next: {
       readonly mode: VerifierModelMode
       readonly provider: string
@@ -1769,7 +1716,6 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
       const seq = ++saveSeqRef.current
       effortAbortRef.current?.abort()
       setError('')
-      setSavedNotice(false)
       setSaving(true)
       setSelection({ ...next, source: 'stored' })
       if (next.mode === 'follow-session') {
@@ -1796,7 +1742,6 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
           setEfforts(data.selectedEfforts)
           setLoadingEfforts(false)
           setSaving(false)
-          flashSaved()
         })
         .catch((err: unknown) => {
           if (!mountedRef.current || saveSeqRef.current !== seq) return
@@ -1807,7 +1752,7 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
           setLoadingEfforts(false)
           setSaving(false)
         })
-    }, [flashSaved, labels.modelSaveError])
+    }, [labels.modelSaveError])
 
     const handleSelectModelKey = useCallback((key: string) => {
       const decoded = decodeModelKey(key)
@@ -1847,7 +1792,6 @@ function createGoalVerifierModelCard(remoteBus: RemoteBusLike | undefined): Reac
         labels={labels}
         loading={loading}
         saving={saving}
-        savedNotice={savedNotice}
         error={error}
         selection={selection}
         providers={providers}
@@ -2015,10 +1959,9 @@ export function apply(ctx: ClientContext): void {
 
   const remoteBus = ctx.get?.('remote') as RemoteBusLike | undefined
   const GoalVerifierModelCard = createGoalVerifierModelCard(remoteBus)
-  ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
-    name: 'settings.models.footer',
-    id: 'goal-verifier-model',
-    order: 10,
+  ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+    name: 'plugins.bundle.config',
+    key: 'dsh-goal-verifier',
   }, GoalVerifierModelCard))
 
   ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({

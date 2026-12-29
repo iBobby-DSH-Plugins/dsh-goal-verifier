@@ -28,14 +28,22 @@ afterEach(async () => {
   await Promise.allSettled(contexts.splice(0).map(c => c.fiber.dispose()))
 })
 
-function loadClientBundle() {
+function loadClientBundle(menus = []) {
   let registration = null
   runInNewContext(readFileSync(join(root, 'lib/client.js'), 'utf8'), {
     window: { __ModuleLoader__: { load(value) { registration = value } } },
   })
   assert.equal(registration?.id, 'dsh-goal-verifier')
   const req = createRequire(import.meta.url)
-  return registration.factory(specifier => specifier === '@deepseek-ai/dsh-client-ui-primitives' ? {} : req(specifier))
+  return registration.factory(specifier => specifier === '@deepseek-ai/dsh-client-ui-primitives' ? {
+    Button: ({ children }) => React.createElement('button', null, children),
+    IconChevronDownOutlineRegular: () => null,
+    Menu: ({ anchor, items, selectedId, onSelect }) => {
+      menus.push({ items, selectedId, onSelect })
+      assert.ok(items.some(item => item.id === selectedId))
+      return React.createElement('div', null, anchor, items.map(item => item.label))
+    },
+  } : req(specifier))
 }
 
 describe('HTTP / SSE wait-status API and Client UI bundle', () => {
@@ -174,11 +182,12 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
   })
 
   it('loads client bundle, formats ZH/EN waiting badge, and locates GoalBar action insertion point', () => {
-    const client = loadClientBundle()
+    const menus = []
+    const client = loadClientBundle(menus)
     assert.equal(typeof client.apply, 'function')
     assert.deepEqual([...client.inject], ['slots', 'uiConversation'])
 
-    // Registers into conversation.input.dock, conversation.chat.turnTail, settings.models.footer,
+    // Registers into conversation.input.dock, conversation.chat.turnTail, plugins.bundle.config,
     // and the official Session Panel custom section slot.
     const registered = []
     client.apply({
@@ -192,8 +201,12 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(registered[0].reg.spec.id, 'goal-verifier-status')
     assert.equal(registered[1].key, 'conversation.chat.turnTail')
     assert.equal(registered[1].reg.spec.id, 'goal-verifier-turn-divider')
-    assert.equal(registered[2].key, 'settings.models.footer')
-    assert.equal(registered[2].reg.spec.id, 'goal-verifier-model')
+    assert.equal(registered[2].key, 'plugins.bundle.config')
+    assert.equal(registered[2].reg.spec.key, 'dsh-goal-verifier')
+    for (const labels of [client.LABELS_ZH, client.LABELS_EN]) {
+      assert.doesNotMatch(labels.modelEmpty, /上方|above/i)
+      assert.doesNotMatch(labels.modelUnavailableWarn('provider', 'model'), /上方|above/i)
+    }
     assert.equal(registered[3].key, 'conversation.session.panel.section')
     assert.equal(registered[3].reg.spec.id, 'goal-verifier-goal-status')
     assert.equal(registered[3].reg.spec.order, 20)
@@ -356,7 +369,6 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
       labels: client.LABELS_ZH,
       loading: false,
       saving: false,
-      savedNotice: false,
       error: '',
       selection: { mode: 'follow-session', provider: '', model: '', reasoningEffort: '', source: 'default' },
       providers: sampleProviders,
@@ -372,31 +384,41 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.match(followHtml, /DeepSeek Chat/)
     assert.match(followHtml, /LM Studio/)
 
+    const changes = []
+    menus.length = 0
     const customHtml = renderToStaticMarkup(React.createElement(client.GoalVerifierModelCardView, {
       labels: client.LABELS_ZH,
       loading: false,
       saving: false,
-      savedNotice: true,
       error: '',
       selection: { mode: 'custom', provider: 'zai', model: 'glm-5', reasoningEffort: 'low', source: 'stored' },
       providers: sampleProviders,
       efforts: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' },
       loadingEfforts: false,
-      onSelectModelKey: () => {},
-      onSelectEffort: () => {},
+      onSelectModelKey: key => changes.push(['model', key]),
+      onSelectEffort: effort => changes.push(['effort', effort]),
       onResetFollow: () => {},
       onRefresh: () => {},
     }))
     assert.match(customHtml, /专用模型/)
     assert.match(customHtml, /推理强度/)
     assert.match(customHtml, /自动选择（High）/)
-    assert.match(customHtml, /已保存/)
+    assert.doesNotMatch(customHtml, /已保存|role="status"/)
+
+    const [model, effort] = menus
+    assert.equal(model.selectedId, encoded)
+    assert.equal(effort.selectedId, 'low')
+    model.onSelect(encoded)
+    effort.onSelect('low')
+    assert.deepEqual(changes, [])
+    model.onSelect('')
+    effort.onSelect('high')
+    assert.deepEqual(changes, [['model', ''], ['effort', 'high']])
 
     const unavailableHtml = renderToStaticMarkup(React.createElement(client.GoalVerifierModelCardView, {
       labels: client.LABELS_ZH,
       loading: false,
       saving: false,
-      savedNotice: false,
       error: '',
       selection: { mode: 'custom', provider: 'removed-provider', model: 'old-m', reasoningEffort: '', source: 'stored' },
       providers: sampleProviders,

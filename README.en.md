@@ -40,7 +40,7 @@ Click “Context compacted” before the goal review to open the work summary in
 
 On verified completion, the plugin reuses the last work summary as a DSH checkpoint and retains the final reply verbatim. Ordinary follow-ups and the next goal’s startup compaction use this shorter history. This requires no additional model call and preserves the chat log. If the summarized context has changed, the plugin leaves the current context intact.
 
-Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Settings → Models. With dsh-codex, disable native compaction or choose a compaction model that returns text.
+Verification uses additional model calls and defaults to the session model. Choose a separate verifier in Plugins → My Plugins → Goal Runner → Settings. With dsh-codex, disable native compaction or choose a compaction model that returns text.
 
 ## Verification and recovery
 

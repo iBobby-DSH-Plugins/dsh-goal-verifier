@@ -17,7 +17,7 @@ import type { VerifierModelMode, VerifierModelSelection } from './protocol.js'
 
 const STORE_VERSION = 1
 
-/** Persisted user selection written by the Settings -> Models footer card. */
+/** Persisted user selection written by the Goal Runner settings card. */
 export interface StoredVerifierModelConfig {
   readonly version: typeof STORE_VERSION
   readonly mode: VerifierModelMode

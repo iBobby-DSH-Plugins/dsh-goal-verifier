@@ -5,7 +5,7 @@
  * (complete / blocked / continue), removes update_goal while keeping create_goal
  * and get_goal, defers verification while subagents, background jobs, or active
  * session schedules can wake the agent, and serves loopback status/SSE and
- * verifier-model configuration APIs for the Goal bar and Settings -> Models UI.
+ * verifier-model configuration APIs for the Goal bar and Goal Runner settings.
  * @module dsh-goal-verifier
  */
 
