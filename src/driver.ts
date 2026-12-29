@@ -18,7 +18,7 @@ import { Context } from '@deepseek-ai/cordis'
 /** Cordis FiberState.ACTIVE numeric value (PENDING=0, LOADING=1, ACTIVE=2). */
 const FIBER_STATE_ACTIVE = 2
 import type { AssistantStreamFrame, RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, LlmCallConfig, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import type { GoalMessageSource } from '@deepseek-ai/dsh-goal'
 import type {
@@ -1114,26 +1114,27 @@ export function installGoalVerifierDriver(
     }
 
     ctx.on('agent/assistant-stream', ({ agent, frame }: { agent: Agent; frame: AssistantStreamFrame }) => {
-      if (frame.type === 'start') states.get(agent)?.todo.start(frame.attemptId)
+      if (frame.type === 'start') states.get(agent)?.todo.start(frame)
     })
 
     ctx.on('agent/request-finish', async (payload: RequestFinishPayload, next: () => Promise<RequestFinishAction>) =>
       states.get(payload.agent)?.todo.finish(payload) ?? next(), { prepend: true })
 
-    // Native pressure and overflow recovery share the
-    // same session transaction. Leave explicit /compact and other calls alone.
+    // Wrap outside session-checkpoint-policy. Its lazy iterator calls next()
+    // after assistant-stream start. The guard must bind the main stream first.
+    // The host still flushes the session before the first adapter chunk.
     ctx.on('llm/stream', (request: GenerateOptions, next: () => AsyncIterable<StreamChunk>) => {
       if (request.purpose === 'compaction' && request.sessionId) {
         const agent = ctx.agents.get(request.sessionId)
         const state = agent && states.get(agent)
         if (state?.compactionOpen === 'automatic' && activeObjective(state)) useGoalCheckpoint(request)
       }
-      if (!prompt || !request.sessionId || !isAgentLoopRequest(request)) return next()
+      if (!prompt || !request.sessionId || request.purpose !== undefined) return next()
       const agent = ctx.agents.get(request.sessionId)
       const state = agent && states.get(agent)
       const goal = state && activeObjective(state)
       if (!agent || !state || !goal) return next()
-      return state.todo.wrap(agent.session, goal, next(), async () => {
+      return state.todo.wrap(agent.session, goal, request, next(), async () => {
         if (request.signal?.aborted || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return false
         await state.adjustments.settle(request.signal)
         // If wake-up state is unknown, keep the answer and let the idle driver
@@ -1146,7 +1147,7 @@ export function installGoalVerifierDriver(
           && !agent.inbox.nextStep.length && !agent.inbox.nextTurn.length
           && current?.id === goal.id && current.revision === goal.revision
       })
-    })
+    }, { prepend: true })
 
     // User input is delivered normally. Only the stopping boundary waits for
     // pending interpretation, so an accepted correction can enter this turn.
@@ -1305,12 +1306,13 @@ export function installGoalVerifierDriver(
 
     // The loop has now accepted pre-step and published step/start. No
     // replacement can escape a rejected, interrupted or withdrawn pre-step.
-    ctx.on('agent/request', async ({ agent, turn, signal }: { agent: Agent; turn: number; signal: AbortSignal },
+    ctx.on('agent/request', async ({ agent, turn, step, signal }: { agent: Agent; turn: number; step: number; signal: AbortSignal },
       next: () => Promise<LlmCallConfig>) => {
       const state = states.get(agent)
       const attempt = state?.attempt
-      if (!state || !attempt?.handoff || attempt.prepared?.turn !== turn || attempt.checkpoint !== undefined) return next()
       const config = await next()
+      if (state && !signal.aborted) state.todo.prepare(turn, step, signal)
+      if (!state || !attempt?.handoff || attempt.prepared?.turn !== turn || attempt.checkpoint !== undefined) return config
       signal.throwIfAborted()
       const goal = activeObjective(state)
       if (state.attempt !== attempt || attempt.stale || attempt.cancelled || goal?.id !== attempt.goalId

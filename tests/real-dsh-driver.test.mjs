@@ -1,9 +1,10 @@
 import { provideOwnerRoutes } from './web-fixture.mjs'
 import assert from 'node:assert/strict'
 import { after, afterEach, describe, it } from 'node:test'
-import { readdirSync, existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, symlinkSync, readdirSync, existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -11,7 +12,7 @@ import Compaction from '@deepseek-ai/dsh-compaction-basic'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import GoalService from '@deepseek-ai/dsh-goal'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
-import LlmRuntime, { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, isAgentLoopRequest, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -167,7 +168,13 @@ async function createRealHarness(adapterHandler, extra = {}) {
   let driverHandle
   const routes = provideOwnerRoutes(ctx)
 
-  await ctx.plugin(goalVerifier)
+  // Desktop's session-checkpoint-policy opens the downstream stream lazily.
+  if (extra.checkpoint) ctx.on('llm/stream', (request, next) => (async function* () {
+    const session = ctx.sessions.get(request.sessionId)
+    if (session) await ctx.sessions.flush(session)
+    yield* next()
+  })())
+  await ctx.plugin(extra.plugin ?? goalVerifier)
   const agent = (await ctx.agents.create({ sessionId: 'session-e2e-' + Math.random().toString(16).slice(2, 10), agentOptions: { provider: 'mock', model: 'mock-m' } })).agent
   // Desktop resolves the isolated group through the live agent's preset.
   if (extra.isolatedCompression) ctx.provide('agentPresets', {
@@ -1837,6 +1844,85 @@ describe('unfinished Goal TODOs at final answer admission', () => {
     assert.equal(adapter.adjustments.length, 0)
     assert.doesNotMatch(requestText(adapter.requests.at(-1)), /pending verification/)
     assert.match(requestText(adapter.requests.at(-1)), /delivered/)
+  })
+
+  it('intercepts the real host request when Desktop has its own copy of dsh-llm', async () => {
+    // Mirror a profile-local dependency alongside the host installation. All
+    // other packages (including the actual AgentLoop) stay shared.
+    const profile = mkdtempSync(join(fixtureHome, 'profile-'))
+    const root = join(import.meta.dirname, '..')
+    const plugin = join(profile, 'plugin')
+    const llmRoot = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/package.json')))
+    const copy = join(plugin, 'node_modules', '@deepseek-ai', 'dsh-llm')
+    cpSync(join(root, 'lib'), join(plugin, 'lib'), { recursive: true })
+    cpSync(join(root, 'package.json'), join(plugin, 'package.json'))
+    cpSync(join(llmRoot, 'lib'), join(copy, 'lib'), { recursive: true })
+    cpSync(join(llmRoot, 'package.json'), join(copy, 'package.json'))
+    symlinkSync(join(root, 'node_modules'), join(profile, 'node_modules'), 'junction')
+    symlinkSync(dirname(dirname(llmRoot)), join(copy, 'node_modules'), 'junction')
+    const local = await import(pathToFileURL(join(copy, 'lib/index.js')).href)
+    const isolated = await import(pathToFileURL(join(plugin, 'lib/index.js')).href)
+    let calls = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose === 'goal-verifier') return verified()
+      if (++calls === 1) return candidate()
+      if (calls === 2) return toolCallChunks('finish', 'finish_check', {})
+      return textChunks('verified delivery')
+    }, { plugin: isolated, checkpoint: true })
+    registerAction(ctx, 'finish_check', async () => {
+      write(agent, pending.map(t => ({ ...t, status: 'completed' })))
+      return 'verified'
+    })
+    const identities = []
+    ctx.on('llm/stream', (options, next) => {
+      if (!options.purpose) identities.push([isAgentLoopRequest(options), local.isAgentLoopRequest(options)])
+      return next()
+    }, { prepend: true })
+    ctx.goals.create(agent, { objective: 'check the profile' })
+    write(agent)
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.deepEqual(identities, [[true, false], [true, false], [true, false]])
+    const events = agent.session.snapshotEvents()
+    const attempts = events.filter(e => e.type === 'assistant/attempt')
+    assert.equal(attempts.length, 1)
+    assert.equal(attempts[0].data.step, 1)
+    assert.equal(events.filter(e => e.type === 'step/start').length, 2)
+    assert.equal(events.filter(e => e.type === 'turn/start').length, 1)
+    assert.match(requestText(adapter.requests[1]), /<current_todos>.*pending verification/s)
+    assert.doesNotMatch(JSON.stringify([events, adapter.all.map(o => o.messages)]), /discarded report/)
+    assert.equal(adapter.summaries.length, 1)
+  })
+
+  it('leaves same-session auxiliary streams alone even when they share a turn signal', async () => {
+    let helper, duplicate, work = 0
+    const { ctx, agent } = await createRealHarness(async options => {
+      if (options.purpose === 'goal-verifier') return verified()
+      if (options.temperature === 0.125 || requestText(options).includes('auxiliary request')) return textChunks('auxiliary response')
+      if (++work === 1) {
+        for (const stream of [helper, duplicate]) {
+          const chunks = []
+          for await (const chunk of stream) chunks.push(chunk)
+          assert.equal(chunks.find(c => c.type === 'block-end')?.block.text, 'auxiliary response')
+        }
+        return candidate()
+      }
+      return textChunks('final result')
+    })
+    ctx.on('llm/stream', (request, next) => {
+      if (!helper && isAgentLoopRequest(request)) {
+        const messages = Object.freeze([createUserMessage({
+          source: { kind: 'user' }, content: [{ type: 'text', text: 'auxiliary request' }],
+        })])
+        helper = ctx.llm.stream(Object.freeze({ ...request, messages }))
+        duplicate = ctx.llm.stream(Object.freeze({ ...request, temperature: 0.125 }))
+      }
+      return next()
+    }, { prepend: true })
+    ctx.goals.create(agent, { objective: 'review' })
+    write(agent)
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(work, 2)
+    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'assistant/attempt').length, 1)
   })
 
   it('preserves text followed by tool calls and hands a repeated stop to the verifier', async () => {

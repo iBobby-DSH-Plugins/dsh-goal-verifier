@@ -1,7 +1,7 @@
 /** Keep premature stop responses out of both the live stream and the next request. */
 import type { AssistantStreamFrame, RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
-import type { GoalRef, Session, SessionEvent, StreamChunk } from './host-contract.js'
+import type { GenerateOptions, GoalRef, Session, SessionEvent, StreamChunk } from './host-contract.js'
 import { GOAL_TODO_REMINDER } from './tool-mask.js'
 import { escapeGoalPromptText } from './verifier.js'
 
@@ -16,7 +16,15 @@ const snapshot = z.object({
   })),
 })
 type Checklist = z.infer<typeof snapshot>['todos']
-type Attempt = AssistantStreamFrame['attemptId']
+type Start = Extract<AssistantStreamFrame, { type: 'start' }>
+type Attempt = Start['attemptId']
+interface PreparedRequest {
+  readonly turn: number
+  readonly step: number
+  readonly signal: AbortSignal
+  stream?: symbol
+  attempt?: Attempt
+}
 const MAX_REDIRECTS_PER_TURN = 3
 
 function isTodoWrite(event: { type: string }): boolean {
@@ -55,7 +63,7 @@ function reminder(todos: Checklist): string {
 export class GoalTodoGuard {
   private initialized = false
   private todos?: Checklist
-  private attempt?: Attempt
+  private prepared?: PreparedRequest
   private discarded?: { id: Attempt; text: string }
   private redirected = false
   private redirects = 0
@@ -70,6 +78,7 @@ export class GoalTodoGuard {
       this.initialized = true
       this.todos = unfinished(event.data)
     } else if (event.type === 'step/end') {
+      this.prepared = undefined
       this.notice = ''
       this.discarded = undefined
     } else if (event.type === 'turn/end') {
@@ -83,17 +92,31 @@ export class GoalTodoGuard {
     this.redirected = false
   }
 
-  start(id: Attempt): void {
-    this.attempt = id
+  // Desktop can resolve the plugin's dsh-llm separately from AgentLoop's.
+  // Its module-local request WeakSet cannot identify the host's requests.
+  prepare(turn: number, step: number, signal: AbortSignal): void {
+    this.prepared = { turn, step, signal }
     this.discarded = undefined
+  }
+
+  start(frame: Start): void {
+    const pending = this.prepared
+    if (!pending || pending.turn !== frame.turn || pending.step !== frame.step || pending.attempt !== undefined) {
+      this.prepared = undefined
+      return
+    }
+    pending.attempt = frame.attemptId
   }
 
   context(): string {
     return this.notice
   }
 
-  wrap(session: Session, goal: GoalRef, source: AsyncIterable<StreamChunk>,
+  wrap(session: Session, goal: GoalRef, request: GenerateOptions, source: AsyncIterable<StreamChunk>,
     canRedirect: () => Promise<boolean>): AsyncIterable<StreamChunk> {
+    const pending = this.prepared
+    if (!pending || pending.attempt !== undefined || pending.signal !== request.signal || pending.signal.aborted
+      || !Object.isFrozen(request) || !Object.isFrozen(request.messages)) return source
     if (!this.initialized) {
       this.initialized = true
       this.todos = restore(session, goal)
@@ -101,14 +124,23 @@ export class GoalTodoGuard {
     // A repeated stop goes to the verifier. Bound cycles even for tools that
     // only poll state or conceal checklist writes inside a PTC dispatch.
     if (!this.todos || this.redirected || this.redirects >= MAX_REDIRECTS_PER_TURN) return source
-    return this.filter(source, this.todos, canRedirect)
+    // Match the immutable message objects from this exact Session surface.
+    // A parallel helper can share the session id and turn signal.
+    if (request.toolHistory !== session.toolHistory()) return source
+    const history = session.deriveMessages()
+    if (history.length !== request.messages.length || !history.every((message, i) => message === request.messages[i])) return source
+
+    // Nested middleware may open another iterable for the same input. Only
+    // the outer stream returned to AgentLoop immediately before start owns it.
+    const stream = pending.stream = Symbol()
+    return this.filter(pending, stream, source, this.todos, canRedirect)
   }
 
-  private async *filter(source: AsyncIterable<StreamChunk>, todos: Checklist,
+  private async *filter(pending: PreparedRequest, stream: symbol, source: AsyncIterable<StreamChunk>, todos: Checklist,
     canRedirect: () => Promise<boolean>): AsyncIterable<StreamChunk> {
     // AgentLoop publishes start after opening the iterable, before pulling it.
-    const id = this.attempt
-    if (!id) { yield* source; return }
+    const id = pending.attempt
+    if (id === undefined || pending !== this.prepared || pending.stream !== stream) { yield* source; return }
     const held: StreamChunk[] = []
     let text = false
     let passthrough = false
@@ -130,7 +162,7 @@ export class GoalTodoGuard {
     if (passthrough) return
     const finish = held.at(-1)
     if (text && finish?.type === 'finish' && finish.reason.kind === 'stop'
-      && await canRedirect() && this.attempt === id && this.todos === todos) {
+      && await canRedirect() && pending === this.prepared && this.todos === todos) {
       // DSH persists even discarded streams as assistant/attempt. Keep the billable
       // usage, never the candidate's body, reasoning, or adapter replay payload.
       this.discarded = { id, text: reminder(todos) }
