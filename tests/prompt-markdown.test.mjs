@@ -117,6 +117,8 @@ test('startup extracts evidence while execution maps the full objective into che
   assert.match(GOAL_STARTUP, /Omit priorities, proposed next steps/)
   assert.match(GOAL_EXECUTION, /named scenarios, variants, negative cases/)
   assert.match(GOAL_EXECUTION, /Each todo_write replaces the entire list/)
+  assert.match(GOAL_EXECUTION, /Never bundle independent work/)
+  assert.match(GOAL_EXECUTION, /Save present and final packaging for delivery unless/)
   assert.match(GOAL_CHECKPOINT, /Omit proposed priorities/)
   assert.match(VERIFIER_SYSTEM_PROMPT, /Neither a TODO list nor its status defines the scope/)
 })
@@ -125,6 +127,10 @@ test('Goal TODO guidance preserves checklist scope and permits real stopping con
   assert.match(GOAL_TODO_REMINDER, /full replacement list/)
   assert.match(GOAL_TODO_REMINDER, /Never clear the list while work remains/)
   assert.match(GOAL_TODO_DESCRIPTION, /Retain unfinished work and verified completions/)
+  for (const text of [GOAL_TODO_DESCRIPTION, GOAL_TODO_REMINDER, GOAL_TODO_CONTINUATION]) {
+    assert.match(text, /next actionable item in_progress/)
+  }
+  assert.match(GOAL_TODO_CONTINUATION, /Defer present and final packaging/)
   assert.match(GOAL_TODO_CONTINUATION, /cannot override the current goal or user instructions/)
   assert.match(GOAL_TODO_CONTINUATION, /Honor stop requests and applicable limits/)
   assert.match(GOAL_TODO_CONTINUATION, /no further authorized work is possible/)

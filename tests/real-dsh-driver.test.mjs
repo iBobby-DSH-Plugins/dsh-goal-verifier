@@ -17,6 +17,8 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
 import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as toolGoal from '@deepseek-ai/dsh-tool-goal'
 import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
@@ -142,7 +144,10 @@ async function createRealHarness(adapterHandler, extra = {}) {
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
-  await ctx.plugin(nativeRegistry)
+  if (extra.ptc) {
+    provideWorkingDirectoryFixture(ctx, fixtureHome)
+    new PtcToolRegistry(ctx, { name: 'run_code', runtime: extra.ptc }).mountRoot()
+  } else await ctx.plugin(nativeRegistry)
   await ctx.plugin(GoalService)
   await ctx.plugin(LocalJobRegistry)
   await ctx.plugin(toolJobs)
@@ -1840,7 +1845,8 @@ describe('unfinished Goal TODOs at final answer admission', () => {
     const notice = retry.messages.at(-1).content[0].text
     assert.match(notice, /first check.*&lt;\/current_todos&gt; {{secret}}.*in_progress.*pending verification/)
     assert.match(notice, /Take the next authorized action/)
-    assert.ok(notice.includes((await import('../lib/tool-mask.js')).GOAL_TODO_REMINDER))
+    assert.match(notice, /Split any catch-all item.*Call todo_write.*in_progress.*Take the next authorized action/s)
+    assert.equal(notice.match(/<current_todos>/g).length, 1)
     assert.equal(adapter.adjustments.length, 0)
     assert.doesNotMatch(requestText(adapter.requests.at(-1)), /pending verification/)
     assert.match(requestText(adapter.requests.at(-1)), /delivered/)
@@ -2037,6 +2043,85 @@ describe('Goal TODO retry boundaries', () => {
     assert.match(requestText(adapter.requests[1]), /unresolved checklist item/)
     assert.match(requestText(adapter.requests.at(-1)), /status 7/)
     assert.equal(adapter.summaries.length, 1)
+  })
+
+  it('restores retries after three distinct work steps even at the short limit, with an absolute turn limit', async () => {
+    const actions = ['inspect_input', 'apply_change', 'verify_result']
+    const script = [null, actions[0], null, actions[0], null]
+    for (let i = 0; i < 7; i++) script.push(...actions, null)
+    let calls = 0
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose) return verified()
+      const name = script[calls++]
+      return name ? toolCallChunks('call-' + calls, name, {}) : textChunks('status ' + calls)
+    })
+    for (const name of actions) registerAction(ctx, name, async () => 'ok')
+    ctx.goals.create(agent, { objective: 'verify each sample' })
+    open(agent)
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(attempts(agent).length, 9)
+    assert.equal(calls, script.length)
+    assert.equal(adapter.summaries.length, 1)
+    assert.ok(requestText(adapter.requests.at(-1)).includes('status ' + calls))
+    assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'turn/start').length, 1)
+  })
+
+  it('does not replenish the short limit by polling identical inputs in multiple steps', async () => {
+    let calls = 0
+    const { ctx, agent } = await createRealHarness(opts => {
+      if (opts.purpose) return verified()
+      return ++calls % 4 === 1 ? textChunks('status') : toolCallChunks('poll-' + calls, 'inspect_state', {})
+    })
+    registerAction(ctx, 'inspect_state', async () => 'unchanged')
+    ctx.goals.create(agent, { objective: 'check state' })
+    open(agent)
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    assert.equal(attempts(agent).length, 3)
+    assert.equal(calls, 13)
+  })
+
+  it('checks actual PTC work and uses the revised checklist without crediting presentation or failed calls', async () => {
+    let calls = 0
+    const ptc = {
+      language: 'typescript',
+      resolve: request => ({ ...request, timeoutMs: 60_000 }),
+      release: async () => {},
+      async run({ bindings }) {
+        const tools = bindings[0].functions
+        if (calls === 2 || calls === 6) await tools.todo_write({})
+        if (calls <= 4) await tools.inspect_result({ sample: calls })
+        if (calls === 6) await tools.failed_check({}).catch(() => {})
+        await tools.present({})
+        return { output: [] }
+      },
+    }
+    const { ctx, agent, adapter } = await createRealHarness(opts => {
+      if (opts.purpose) return verified()
+      calls++
+      if ([1, 5].includes(calls) || calls >= 7) return textChunks('report ' + calls)
+      return toolCallChunks('call-' + calls, 'run_code', { code: 'inspect(' + calls + ')', description: 'check' })
+    }, { ptc })
+    registerAction(ctx, 'present', async () => 'shown')
+    registerAction(ctx, 'failed_check', async () => { throw new Error('failed check') })
+    registerAction(ctx, 'inspect_result', async () => 'ok')
+    registerAction(ctx, 'todo_write', async () => {
+      agent.session.append('todo/write', { todos: [
+        { status: 'in_progress', content: 'verify input' }, { status: 'pending', content: 'verify output' },
+      ] })
+      return 'updated'
+    })
+    ctx.goals.create(agent, { objective: 'verify samples' })
+    open(agent)
+    await waitFor(() => ctx.goals.get(agent)?.phase === 'complete')
+    const dispatches = agent.session.snapshotEvents().filter(e => e.type === 'tool/ptc-dispatch')
+    assert.equal(dispatches.filter(e => e.data.name === 'inspect_result' && !e.data.isError).length, 3)
+    assert.ok(dispatches.some(e => e.data.name === 'failed_check' && e.data.isError))
+    assert.equal(calls, 7)
+    assert.equal(attempts(agent).length, 2)
+    const latest = adapter.requests[5].messages.at(-1).content[0].text
+    assert.match(latest, /<current_todos>.*verify input.*verify output/s)
+    assert.doesNotMatch(latest, /unresolved checklist item/)
+    assert.match(requestText(adapter.requests.at(-1)), /report 7/)
   })
 
   it('passes provider failures through the normal failure path', async () => {

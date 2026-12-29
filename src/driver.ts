@@ -1037,10 +1037,6 @@ export function installGoalVerifierDriver(
           return
         }
         case 'tool/result':
-          if (state.pendingTool && state.pendingTool.data.callId === event.data.message.source.callId
-            && !event.data.message.isError && !['todo_write', 'get_goal'].includes(state.pendingTool.data.name)) {
-            state.todo.worked()
-          }
           observeToolResult(state, event)
           return
         case 'plan/mode': {

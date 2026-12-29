@@ -1,8 +1,9 @@
 /** Keep premature stop responses out of both the live stream and the next request. */
+import { createHash } from 'node:crypto'
 import type { AssistantStreamFrame, RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import { z } from 'zod'
 import type { GenerateOptions, GoalRef, Session, SessionEvent, StreamChunk } from './host-contract.js'
-import { GOAL_TODO_REMINDER } from './tool-mask.js'
 import { escapeGoalPromptText } from './verifier.js'
 
 export const GOAL_TODO_CONTINUATION = __PROMPT_GOAL_TODO_CONTINUATION__
@@ -25,7 +26,16 @@ interface PreparedRequest {
   stream?: symbol
   attempt?: Attempt
 }
-const MAX_REDIRECTS_PER_TURN = 3
+const MAX_CONSECUTIVE_REDIRECTS = 3
+const RECOVERY_STEPS = 3
+const MAX_REDIRECTS_PER_TURN = 9
+
+// Count activity, never infer that a requirement passed. Keep only fingerprints
+// between steps so a repeated poll cannot replenish the retry budget.
+function workKey(name: string, args: string): string | undefined {
+  if (['todo_write', 'get_goal', 'present', 'run_code'].includes(name)) return
+  return createHash('sha256').update(name).update('\0').update(args).digest('hex')
+}
 
 function isTodoWrite(event: { type: string }): boolean {
   return event.type === 'todo/write'
@@ -54,7 +64,7 @@ function restore(session: Session, goal: GoalRef): Checklist | undefined {
 
 function reminder(todos: Checklist): string {
   return [
-    GOAL_TODO_REMINDER, GOAL_TODO_CONTINUATION,
+    GOAL_TODO_CONTINUATION,
     '<current_todos>', escapeGoalPromptText(JSON.stringify(todos)), '</current_todos>',
   ].join('\n')
 }
@@ -65,12 +75,18 @@ export class GoalTodoGuard {
   private todos?: Checklist
   private prepared?: PreparedRequest
   private discarded?: { id: Attempt; text: string }
-  private redirected = false
+  private consecutive = 0
   private redirects = 0
+  private readonly work = new Set<string>()
+  private readonly calls = new Map<string, string | undefined>()
+  private countedStep?: number
   private notice = ''
 
   observe(event: SessionEvent): void {
+    if (this.consecutive && this.redirects < MAX_REDIRECTS_PER_TURN) this.observeWork(event)
     if (event.type === 'goal/change') {
+      this.resetWork()
+      this.consecutive = 0
       this.initialized = event.data.operation !== 'resume'
       this.todos = undefined
       this.notice = ''
@@ -78,18 +94,46 @@ export class GoalTodoGuard {
       this.initialized = true
       this.todos = unfinished(event.data)
     } else if (event.type === 'step/end') {
+      this.calls.clear()
       this.prepared = undefined
       this.notice = ''
       this.discarded = undefined
     } else if (event.type === 'turn/end') {
-      this.redirected = false
+      this.resetWork()
+      this.consecutive = 0
       this.redirects = 0
     }
   }
 
-  /** Rewriting the list or inspecting the goal alone cannot unlock another retry. */
-  worked(): void {
-    this.redirected = false
+  private resetWork(): void {
+    this.calls.clear()
+    this.work.clear()
+    this.countedStep = undefined
+  }
+
+  // Require a successful outer result. For PTC, look through run_code at
+  // settled subcalls, including mixed batches, without parsing program text.
+  private observeWork(event: SessionEvent): void {
+    if (event.type === 'tool/call') {
+      const { callId, name, arguments: args } = event.data
+      this.calls.set(callId, workKey(name, args))
+    } else if (event.type === 'tool/ptc-dispatch') {
+      const { rootCallId, isError, name, arguments: args } = event.data
+      if (isError || !this.calls.has(rootCallId)) return
+      const key = workKey(name, JSON.stringify(args))
+      if (key && !this.work.has(key)) this.calls.set(rootCallId, key)
+    } else if (event.type === 'tool/result') {
+      const { message, step } = event.data
+      const key = this.calls.get(message.source.callId)
+      this.calls.delete(message.source.callId)
+      if (!key || message.isError || this.countedStep === step || this.work.has(key)) return
+      this.countedStep = step
+      this.work.add(key)
+      if (this.work.size >= RECOVERY_STEPS) {
+        this.consecutive = 0
+        this.resetWork()
+      }
+    }
   }
 
   // Desktop can resolve the plugin's dsh-llm separately from AgentLoop's.
@@ -121,9 +165,11 @@ export class GoalTodoGuard {
       this.initialized = true
       this.todos = restore(session, goal)
     }
-    // A repeated stop goes to the verifier. Bound cycles even for tools that
-    // only poll state or conceal checklist writes inside a PTC dispatch.
-    if (!this.todos || this.redirected || this.redirects >= MAX_REDIRECTS_PER_TURN) return source
+    // A repeated stop without work goes to the verifier. Sustained activity
+    // restores the short budget but never removes the per-turn backstop.
+    if (!this.todos || this.redirects >= MAX_REDIRECTS_PER_TURN
+      || this.consecutive >= MAX_CONSECUTIVE_REDIRECTS
+      || (this.consecutive > 0 && !this.work.size)) return source
     // Match the immutable message objects from this exact Session surface.
     // A parallel helper can share the session id and turn signal.
     if (request.toolHistory !== session.toolHistory()) return source
@@ -180,7 +226,8 @@ export class GoalTodoGuard {
     this.discarded = undefined
     return { kind: 'retry', beforeResend: async () => {
       this.redirects++
-      this.redirected = true
+      this.consecutive++
+      this.resetWork()
       this.notice = candidate.text
     } }
   }

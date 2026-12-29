@@ -32,7 +32,9 @@ While the goal runs, the main agent’s prompt and native `todo_write` descripti
 
 When the current goal has pending or in-progress items, the plugin buffers the main agent’s output until it sees a tool call or the response ends. A normal text-only stop triggers a retry in the same step with the checklist and the existing system prompt. Discarded replies stay out of chat, the session log and verifier input. They still consume tokens. Progress and reasoning may appear later while the plugin waits for a tool call.
 
-Queued messages and automatic wakeups take priority. An immediate second stop goes to the verifier. Successful work with another tool can allow another retry, up to three per turn. Editing the objective invalidates the previous list. A fully completed list follows the usual verification path.
+The reminder asks the agent to check the full objective, split bundled items, replace the entire list with `todo_write`, mark the next actionable item `in_progress` and keep working. It asks the agent to retain evidence and avoid repeated file presentations and final reports between milestones. These instructions are prompt-only.
+
+Queued messages and automatic wakeups take priority. An immediate second stop goes to the verifier. Successful tool work allows another retry, up to three consecutive retries. Three distinct successful tool and argument combinations in separate steps after a single reminder reset that counter. A turn allows at most nine retries overall. PTC uses actual subcalls, with at most one credit per step. Failures, checklist updates, goal lookups and file presentations do not count. This measures activity only. The verifier still judges completion. Editing the objective invalidates the previous list. A fully completed list follows the usual verification path.
 
 ![Verifier accepts the calendar headings](https://raw.githubusercontent.com/iBobby-DSH-Plugins/dsh-goal-verifier/main/docs/images/verified-goal.webp)
 
