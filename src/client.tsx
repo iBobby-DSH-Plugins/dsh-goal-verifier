@@ -74,6 +74,7 @@ interface ChatNodeProps {
   sessionId: string
   node: { data: {
     seq: number
+    summarySeq?: number | null
     name?: string
     outcome?: { kind: string; text?: string } | null
     content?: readonly { type: string; text?: string }[]
@@ -1279,6 +1280,39 @@ function NativeSummary({ ctx, sessionId, t, turn, record }: {
   </div>
 }
 
+// commitHandoff appends summary, checkpoint message and end atomically.
+// Only relocate an existing action. The original renderer still owns forkAt.
+const forkTargetChanged = 'goal-fork-target-changed'
+
+function ForkTarget({ checkpoint }: { checkpoint: number }) {
+  const ref = useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    const flow = ref.current?.closest('[data-chat-flow]')
+    const notify = () => { flow?.dispatchEvent(new Event(forkTargetChanged)) }
+    notify()
+    return () => { queueMicrotask(notify) }
+  }, [checkpoint])
+  return <div ref={ref} style={{ display: 'contents' }} data-goal-fork-target={checkpoint} />
+}
+
+function PositionedFork({ node, children }: React.PropsWithChildren<Pick<ChatNodeProps, 'node'>>) {
+  const marker = useRef<HTMLSpanElement>(null)
+  const [target, setTarget] = useState<Element | null>(null)
+  const { seq, summarySeq } = node.data
+  React.useLayoutEffect(() => {
+    const flow = marker.current?.closest('[data-chat-flow]')
+    if (!flow || !Number.isSafeInteger(seq) || summarySeq !== seq - 2) {
+      setTarget(null)
+      return
+    }
+    const sync = () => setTarget(flow.querySelector(`[data-goal-fork-target="${seq - 1}"]`))
+    sync()
+    flow.addEventListener(forkTargetChanged, sync)
+    return () => flow.removeEventListener(forkTargetChanged, sync)
+  }, [seq, summarySeq])
+  return <><span hidden ref={marker} />{target ? createPortal(children, target) : children}</>
+}
+
 /** Pure presentational wrapper rendering all verification dividers anchored to one Turn. */
 export function GoalVerificationTurnList({
   turn,
@@ -1297,6 +1331,12 @@ export function GoalVerificationTurnList({
   return (
     <div className="dgv-turn-dividers" data-goal-verifier-turn={turn}>
       {compaction}
+      {compaction && records.map(record => {
+        if (record.turn !== turn || !record.compactions?.some(item => item.turn === turn)) return null
+        const checkpoint = record.outcome === 'complete' ? record.completionCheckpoint
+          : record.outcome === 'incomplete' && record.continuationPrompt ? record.handoffRows?.checkpoint : undefined
+        return checkpoint === undefined ? null : <ForkTarget key={record.id} checkpoint={checkpoint} />
+      })}
       {records.filter(record => record.turn === turn && !record.compacting).map(record => (
         <GoalVerificationDividerItem
           key={record.id}
@@ -1877,7 +1917,7 @@ function installGoalGrouping(events: ChatEvents): () => void {
 function registerGoalRows(slots: ClientContext['slots']): void {
   const name = 'conversation.chat.node'
   if (!slots.entries || !slots.subscribe) return
-  for (const key of ['turn-trigger', 'compaction', 'context'] as const) {
+  for (const key of ['turn-trigger', 'compaction', 'context', 'fork-after-compaction'] as const) {
     slots.inject(name, () => {
       let native: ChatEntry | undefined
       let remove: (() => void) | undefined
@@ -1890,6 +1930,11 @@ function registerGoalRows(slots: ClientContext['slots']): void {
         if (!entry) return
         const Native = entry.component
         const spec = { name, key, priority: -10, locale: entry.locale, inject: entry.inject }
+        if (key === 'fork-after-compaction') {
+          remove = slots.register(spec, (props: ChatNodeProps) =>
+            <PositionedFork node={props.node}><Native {...props} /></PositionedFork>)
+          return
+        }
         if (key === 'context') {
           remove = slots.register(spec, (props: ChatNodeProps) =>
             isGoalSetupRow(key, props.node.data) ? null : <Native {...props} />)

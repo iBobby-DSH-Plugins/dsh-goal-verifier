@@ -303,8 +303,12 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.doesNotMatch(timeline({ compacting: true }), /Verifying goal/)
     const applied = timeline({ compactions: [{ turn: 1 }], outcome: 'incomplete', continuationPrompt: 'handoff text',
       handoffRows: { checkpoint: 45, trigger: 50 }, reason: 'pending' })
-    assert.match(applied, /data-native-row.*Goal incomplete, continuing.*pending/)
+    assert.match(applied, /data-native-row.*data-goal-fork-target="45".*Goal incomplete, continuing.*pending/)
     assert.doesNotMatch(applied, /handoff text/)
+    assert.match(timeline({ ...completed, compactions: [{ turn: 1 }] }),
+      /data-native-row.*data-goal-fork-target="78".*Goal complete/)
+    assert.doesNotMatch(timeline({ ...completed, compactions: [{ turn: 2 }] }), /data-goal-fork-target/)
+    assert.doesNotMatch(timeline({ outcome: 'incomplete', compactions: [{ turn: 1 }] }), /data-goal-fork-target/)
     assert.doesNotMatch(timeline({}), /Context compacted/)
     for (const [outcome, zhPattern, enPattern] of [
       ['complete', /目标已完成，任务结束/, /Goal complete, ending task/],
