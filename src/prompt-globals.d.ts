@@ -19,3 +19,5 @@ declare const __PROMPT_GOAL_STARTUP__: string
 declare const __PROMPT_GOAL_TODO_DESCRIPTION__: string
 declare const __PROMPT_GOAL_TODO_REMINDER__: string
 declare const __PROMPT_GOAL_TODO_CONTINUATION__: string
+declare const __PROMPT_GOAL_PLANNER__: string
+declare const __PROMPT_BLOCK_REVIEWER__: string

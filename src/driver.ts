@@ -47,6 +47,8 @@ import { drivable, goalExecutionActive, isPlanModeActive } from './host-contract
 import { beginStartup, recoverHandoffs, previewGoalHandoff, commitCompletedWork, commitHandoff, summarizeGoalStartup, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
 import { AdjustmentLog, RequestLog } from './adjustment-log.js'
+import { GoalPlan } from './goal-plan.js'
+import { managesPlan } from './tool-mask.js'
 import { GoalTodoGuard } from './goal-todo.js'
 import { GoalAdjustments } from './goal-adjustment.js'
 import { ObjectiveDelivery, isObjectiveContext } from './objective.js'
@@ -77,6 +79,7 @@ interface RoundAttempt extends RoundIdentity {
 
 interface DriverState {
   readonly agent: Agent
+  readonly plan: GoalPlan
   readonly todo: GoalTodoGuard
   readonly objective: ObjectiveDelivery
   startupGoal?: GoalRef['id']
@@ -206,6 +209,7 @@ export interface GoalVerifierDriverOptions {
 }
 
 export interface GoalVerifierDriverHandle {
+  updateTodos(agent: Agent, args: unknown, parallel: boolean): string
   /** Read the authoritative current wait/verifier status snapshot for a session. */
   getStatus(sessionId: string): Promise<GoalVerifierStatusSnapshot>
   getWorkSummary(sessionId: string, recordId: string, turn: number): string | undefined
@@ -244,6 +248,7 @@ export function installGoalVerifierDriver(
     const state: DriverState = {
       agent,
       todo: new GoalTodoGuard(),
+      plan: new GoalPlan(ctx, agent, () => activeObjective(state), resolveVerifierConfig, errorLog, options?.dshHome),
       objective: new ObjectiveDelivery(),
       summaries: new PendingSummaries(errorLog),
       adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig, adjustmentLog),
@@ -462,6 +467,7 @@ export function installGoalVerifierDriver(
   }
 
   function disarm(state: DriverState): void {
+    state.plan.cancel()
     state.startupAbort?.abort()
     state.adjustments.invalidate()
     state.summaries.clear()
@@ -654,7 +660,8 @@ export function installGoalVerifierDriver(
           if (!workSummaries.length) throw new Error('No completed Goal work to verify')
           verificationStore.upsert(agent.session.id, record, false)
           publishStatus(agent.session.id)
-          return runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id), errorLog)
+          return runGoalVerifier(ctx, agent, goalAfterWaitCheck, resolvedConfig, signal, verificationStore.list(agent.session.id), errorLog,
+            managesPlan(agent) ? state.plan.snapshot(goalAfterWaitCheck) : undefined)
         })(),
       ])
     } catch (error: unknown) {
@@ -723,8 +730,15 @@ export function installGoalVerifierDriver(
       return
     }
 
-    state.summaries.clear()
     const { verdict } = outcome
+    if (verdict.plan) {
+      try { state.plan.accept(latest, verdict.plan) } catch {
+        settleVerificationRecord(state, activeRecord.id, { outcome: 'failed', reason: GOAL_FAILURE.verification })
+        disarm(state)
+        return
+      }
+    }
+    state.summaries.clear()
     if (verdict.decision === 'complete') {
       ctx.logger.info(`goal-verifier: marking goal "${latest.id}" complete`)
       const completed = settleVerificationRecord(state, activeRecord.id, {
@@ -892,6 +906,7 @@ export function installGoalVerifierDriver(
 
     ctx.on('agent/disposed', ({ agent }: { agent: Agent }) => {
       const state = states.get(agent)
+      state?.plan.cancel()
       state?.startupAbort?.abort()
       state?.adjustments.invalidate()
       state?.summaries.clear()
@@ -941,9 +956,13 @@ export function installGoalVerifierDriver(
       const state = stateFor(agent)
       state.needsCheckpoint = true
       state.lastIdleReply = undefined
+      state.plan.cancel()
       state.startupAbort?.abort()
       if (change.operation === 'create') state.startupGoal = change.ref.id
-      if (change.operation === 'clear') state.startupGoal = undefined
+      if (change.operation === 'clear') {
+        state.startupGoal = undefined
+        state.plan.clearView(change.ref.id)
+      }
       state.adjustments.invalidate(change.operation === 'edit')
       if (change.operation !== 'edit' || agent.status === 'idle') state.summaries.clear()
       abortVerification(state)
@@ -967,6 +986,7 @@ export function installGoalVerifierDriver(
       const agent = ctx.agents.get(sessionId)
       const state = agent && states.get(agent)
       if (state && goal?.activation !== 'armed') {
+        state.plan.cancel()
         state.startupAbort?.abort()
         state.adjustments.invalidate()
         state.summaries.clear()
@@ -1009,6 +1029,7 @@ export function installGoalVerifierDriver(
       if (agent === undefined || agent.session !== session) return
       const state = stateFor(agent)
       if (event.type !== 'plan/mode') {
+        if (event.type === 'turn/start' || event.type === 'todo/write') state.plan.replacedView()
         state.todo.observe(event)
         state.objective.observe(event, session)
         if (event.type === 'compaction/start') state.compactionOpen = event.data.turn === null ? 'manual' : 'automatic'
@@ -1040,6 +1061,7 @@ export function installGoalVerifierDriver(
           observeToolResult(state, event)
           return
         case 'plan/mode': {
+          state.plan.cancel()
           state.adjustments.invalidate()
           abortVerification(state)
           queueMicrotask(() => {
@@ -1048,6 +1070,7 @@ export function installGoalVerifierDriver(
           return
         }
         case 'user/message': {
+          if (event.data.source.kind === 'goal-plan') state.plan.delivered(event.data.source.receipt)
           if (event.surfaceOp === 'append' && event.data.source.kind === 'user') {
             state.adjustments.enqueue(event.data.id, event.data.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n'))
           }
@@ -1142,7 +1165,7 @@ export function installGoalVerifierDriver(
         return !request.signal?.aborted && states.get(agent) === state && !state.compactionOpen
           && !agent.inbox.nextStep.length && !agent.inbox.nextTurn.length
           && current?.id === goal.id && current.revision === goal.revision
-      })
+      }, managesPlan(agent) ? state.plan.actionable(goal) : undefined)
     }, { prepend: true })
 
     // User input is delivered normally. Only the stopping boundary waits for
@@ -1160,16 +1183,40 @@ export function installGoalVerifierDriver(
 
     // Re-read after downstream admission and pre-step compaction. A queued
     // stopping-boundary notice may have become stale before it was claimed.
-    function withObjective(agent: Agent, decision: PreStepDecision, replacingHistory = false): PreStepDecision {
+    async function withObjective(agent: Agent, decision: PreStepDecision, turn: number, signal: AbortSignal,
+      replacingHistory = false): Promise<PreStepDecision> {
       if (decision.kind !== 'enter') return decision
       const state = stateFor(agent)
-      const goal = activeObjective(state)
-      const messages = decision.messages.filter(message => !isObjectiveContext(message))
-      const notice = goal && state.objective.propose(agent.session, goal, replacingHistory)
+      const messages = decision.messages.filter(message => !isObjectiveContext(message) && message.source.kind !== 'goal-plan')
+      let goal = activeObjective(state)
+      let notice = goal && state.objective.propose(agent.session, goal, replacingHistory)
+      let plan: UserMessage | undefined
+      while (goal && managesPlan(agent) && !signal.aborted) {
+        try {
+          plan = await state.plan.prepare(goal, turn, signal, replacingHistory || !!notice)
+        } catch {
+          if (signal.aborted) return decision
+          const current = activeObjective(state)
+          if (current?.id === goal.id && current.revision === goal.revision) {
+            disarm(state)
+            // Throwing for an automatic claim puts its stale Goal message
+            // back in nextTurn, preventing resume from ever being admitted.
+            if (messages.some(m => isGoalRoundSource(m.source))) return { kind: 'reject' }
+            throw new Error('Goal checklist planning failed. Resume the goal to retry.')
+          }
+        }
+        const current = activeObjective(state)
+        if (current?.id === goal.id && current.revision === goal.revision) break
+        if (current?.id !== goal.id && replacingHistory) return decision
+        goal = current
+        notice = goal && state.objective.propose(agent.session, goal, replacingHistory)
+        plan = undefined
+      }
       if (notice) {
         const index = messages.findIndex(message => isGoalRoundSource(message.source))
         messages.splice(index < 0 ? messages.length : index, 0, notice)
       }
+      if (plan) messages.push(plan)
       return { ...decision, messages }
     }
 
@@ -1230,7 +1277,7 @@ export function installGoalVerifierDriver(
         const state = stateFor(agent)
         if (state.startupGoal) await prepareStartup(state, turn, signal)
         const decision = await next()
-        return signal.aborted ? decision : withObjective(agent, decision)
+        return signal.aborted ? decision : withObjective(agent, decision, turn, signal)
       }
       const { content, source } = submitted
       const state = stateFor(agent)
@@ -1296,8 +1343,15 @@ export function installGoalVerifierDriver(
         requestDrive(state)
         return { kind: 'reject' }
       }
+      const ready = await withObjective(agent, { ...decision, startsRequestSeries: true }, turn, signal, !!admitted?.handoff)
+      if (signal.aborted || !validReservation(state, content, source)) {
+        if (state.attempt === admitted) state.attempt = undefined
+        restoreOtherClaimed(agent, decision.messages, submitted.id)
+        requestDrive(state)
+        return { kind: 'reject' }
+      }
       if (admitted) admitted.prepared = prepared
-      return withObjective(agent, { ...decision, startsRequestSeries: true }, !!admitted?.handoff)
+      return ready
     }, { prepend: true })
 
     // The loop has now accepted pre-step and published step/start. No
@@ -1354,6 +1408,11 @@ export function installGoalVerifierDriver(
   }, 'goal-verifier lifecycle')
 
   return {
+    updateTodos(agent, args, parallel) {
+      const state = states.get(agent)
+      if (!state || !activeObjective(state) || !managesPlan(agent)) throw new Error('No active Goal checklist')
+      return state.plan.update(args, parallel)
+    },
     getWorkSummary(sessionId, recordId, turn) {
       return readTimeline(sessionId).find(record => record.id === recordId)
         ?.workSummaries?.find(summary => summary.turn === turn)?.text

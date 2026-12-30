@@ -1,3 +1,4 @@
+import { GOAL_PLANNER, BLOCK_REVIEWER } from '../lib/goal-plan.js'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -59,6 +60,8 @@ test('markdown prompt reflow removes soft wraps but preserves block structure an
 
 test('compiled runtime prompts match their markdown sources for every static instruction', () => {
   const expected = {
+    'goal-planner': GOAL_PLANNER,
+    'block-reviewer': BLOCK_REVIEWER,
     'verifier-system': VERIFIER_SYSTEM_PROMPT,
     'goal-startup': GOAL_STARTUP,
     'goal-todo-continuation': GOAL_TODO_CONTINUATION,
@@ -115,18 +118,18 @@ test('Goal reminders preserve native TODO snapshots without optional clearing ad
 test('startup extracts evidence while execution maps the full objective into checkable outcomes', () => {
   assert.match(GOAL_STARTUP, /Never turn an observation into a rule/)
   assert.match(GOAL_STARTUP, /Omit priorities, proposed next steps/)
-  assert.match(GOAL_EXECUTION, /named scenarios, variants, negative cases/)
-  assert.match(GOAL_EXECUTION, /Each todo_write replaces the entire list/)
-  assert.match(GOAL_EXECUTION, /Never bundle independent work/)
+  assert.match(GOAL_PLANNER, /named scenarios, variants, negative cases/)
+  assert.match(GOAL_EXECUTION, /update only existing IDs/)
+  assert.match(GOAL_PLANNER, /Never bundle independent work/)
   assert.match(GOAL_EXECUTION, /Save present and final packaging for delivery unless/)
   assert.match(GOAL_CHECKPOINT, /Omit proposed priorities/)
   assert.match(VERIFIER_SYSTEM_PROMPT, /Neither a TODO list nor its status defines the scope/)
 })
 
 test('Goal TODO guidance preserves checklist scope and permits real stopping conditions', () => {
-  assert.match(GOAL_TODO_REMINDER, /full replacement list/)
-  assert.match(GOAL_TODO_REMINDER, /Never clear the list while work remains/)
-  assert.match(GOAL_TODO_DESCRIPTION, /Retain unfinished work and verified completions/)
+  assert.match(GOAL_TODO_REMINDER, /existing IDs only/)
+  assert.match(BLOCK_REVIEWER, /partial if only part is blocked/)
+  assert.match(GOAL_TODO_DESCRIPTION, /evidence for completed/)
   for (const text of [GOAL_TODO_DESCRIPTION, GOAL_TODO_REMINDER, GOAL_TODO_CONTINUATION]) {
     assert.match(text, /next actionable item in_progress/)
   }

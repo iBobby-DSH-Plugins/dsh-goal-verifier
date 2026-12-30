@@ -13,10 +13,11 @@
  * @module dsh-goal-verifier/tool-mask
  */
 
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { Context } from '@deepseek-ai/cordis'
-import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-tool-todo'
 import { goalExecutionActive } from './host-contract.js'
 import type { Agent, HostContext, UserMessage, SystemPromptServiceLike, ToolDefinition, ToolsService } from './host-contract.js'
 
@@ -36,14 +37,42 @@ export const GET_GOAL_DESCRIPTION = __PROMPT_GET_GOAL_DESCRIPTION__
 export const GOAL_TODO_DESCRIPTION = __PROMPT_GOAL_TODO_DESCRIPTION__
 export const GOAL_TODO_REMINDER = __PROMPT_GOAL_TODO_REMINDER__
 
-declare module '@deepseek-ai/dsh-llm/types' {
-  interface MessageSourceMap {
-    'todo-reminder': { kind: 'todo-reminder' } & ContextFormed
-  }
+type Update = (agent: Agent, raw: unknown, parallel: boolean) => string
+const managed = new WeakSet<ToolDefinition>()
+
+export function managesPlan(agent: Agent) {
+  const tools = agent.ctx.get('tools')
+  const tool = tools?.getRegistration('todo_write', agent)
+  return !!tool && managed.has(tool)
 }
 
-// Only replace the native generic guidance. Keep the deployment's own
-// single/parallel policy, parameter schema, handler, and reminder schedule.
+function managedTool(agent: Agent, description: string, update: Update): ToolDefinition {
+  const parallel = description.includes('several only when work runs in parallel')
+  const definition = defineTool({
+    name: 'todo_write', host: 'independent', description,
+    parameters: {
+      updates: { type: 'array', required: true, items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          status: { type: 'string', required: true, enum: ['pending', 'in_progress', 'completed', 'blocked'] },
+          evidence: { type: 'string', description: 'Required only for completed.' },
+          reason: { type: 'string', description: 'Required only for blocked.' },
+        },
+      } },
+    },
+    output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: String(value) }] },
+    async execute(args, exec) {
+      exec.signal?.throwIfAborted()
+      if (exec.agent !== agent) throw new Error('Invalid checklist owner')
+      return update(agent, args, parallel)
+    },
+  })
+  managed.add(definition)
+  return definition
+}
+
+// Only replace DSH's inherited native tool. Leave custom registrations alone.
 const TODO_HEAD = 'Record and update a task list to plan multi-step work and show progress; skip it for trivial '
   + 'single-step tasks. Add one todo per concrete step before you start. '
 
@@ -56,7 +85,7 @@ export function goalTodoReminder(message: UserMessage): UserMessage {
   if (boundary < 0 || !original.startsWith('<system-reminder>\n') || original !== source.sections[0].text) return message
   const body = original.slice(boundary).replace(
     '\n[todo items outside this excerpt omitted; rebuild or clear the list instead of guessing their contents]',
-    '\n[Partial list. Rebuild missing items from the current goal and evidence.]')
+    '\n[Partial list. Refer to the current Goal checklist for omitted IDs.]')
   const text = '<system-reminder>\n' + GOAL_TODO_REMINDER + body
   return {
     ...message, content: [{ type: 'text', text }],
@@ -75,7 +104,7 @@ interface ScopedAgentContext extends Context {
  * @param ctx - Host plugin context.
  * @returns disposer that lifts every mask, guard, tool shadow, and section shadow.
  */
-export function installGoalToolMask(ctx: HostContext): () => void {
+export function installGoalToolMask(ctx: HostContext, update?: Update): () => void {
   const tracked = new Map<Agent, { refresh(): void; detach(): void }>()
   let syncing = false
   let dirty = false
@@ -167,7 +196,9 @@ export function installGoalToolMask(ctx: HostContext): () => void {
           }
           if (!description || !source || source.description === description || visible !== source
             || registrations.get(name, scope) !== source) return
-          const tool = { ...source, description }
+          const tool = name === 'todo_write' && update
+            ? managedTool(agent, description, update)
+            : { ...source, description }
           try {
             shadow = { source, tool, release: tools.register(tool) }
           } catch (error) {

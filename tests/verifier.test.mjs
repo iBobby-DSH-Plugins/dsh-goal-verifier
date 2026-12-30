@@ -202,3 +202,20 @@ it('selects the first available verifier effort regardless of catalog order', as
   }
   assert.equal(preferredEffort({ efforts: [], defaultEffort: 'other' }), 'other')
 })
+
+it('validates the entire managed checklist, nested keys and decision consistency', () => {
+  const previous = [{ id: 'T1', content: 'verify', status: 'pending' }]
+  const completed = { ...previous[0], status: 'completed', evidence: 'exit 0' }
+  const verdict = { decision: 'complete', reason: 'done', continuationPrompt: '', changeReason: 'verified' }
+  const parse = todos => parseVerifierOutput(JSON.stringify({ ...verdict, todos }), previous)
+  assert.equal(parse(), undefined)
+  assert.equal(parse([]), undefined)
+  assert.equal(parse([completed, completed]), undefined)
+  assert.equal(parse([previous[0]]), undefined)
+  assert.equal(parse([{ ...completed, id: 'T2' }]), undefined)
+  assert.equal(parse([{ ...completed, evidence: '' }]), undefined)
+  assert.equal(parseVerifierOutput(JSON.stringify({ ...verdict, todos: [completed] })
+    .replace('"id":"T1"', '"id":"T9","id":"T1"'), previous), undefined)
+  assert.equal(parse([completed]).decision, 'complete')
+  assert.equal(parse([{ ...completed, id: 'T1.1' }, { ...completed, id: 'T1.2', content: 'test' }]).decision, 'complete')
+})

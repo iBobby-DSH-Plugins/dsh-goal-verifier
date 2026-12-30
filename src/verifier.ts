@@ -1,6 +1,7 @@
 /** Read-only, three-state review of the current goal's text transcript. */
 import { verifierEvidenceParts, VERIFIER_SYSTEM_PROMPT } from './verifier-context.js'
 export { renderVerifierPrompt, VERIFIER_SYSTEM_PROMPT } from './verifier-context.js'
+import { reconcile, type PlanItem, type Proposal } from './plan-contract.js'
 import { goalRequest } from './goal-request.js'
 import type { RequestLog } from './adjustment-log.js'
 import type { LlmResolvedModelInfoLike } from './host-contract.js'
@@ -33,7 +34,7 @@ export const DEFAULT_VERIFIER_CONFIG: VerifierConfig = {
 
 /** Result of one verification call. */
 export type VerificationOutcome =
-  | { readonly ok: true; readonly verdict: VerifierVerdict; readonly provider: string; readonly model: string }
+  | { readonly ok: true; readonly verdict: VerifierVerdict & { plan?: Proposal }; readonly provider: string; readonly model: string }
   | {
     readonly ok: false
     readonly kind: 'aborted' | 'transport-error' | 'invalid-output' | 'no-route'
@@ -65,7 +66,7 @@ export function renderGoalContinuationPrompt(_goal: GoalView, round: number, has
 
 // Accept a single object with an optional prose/fence wrapper or one JSON
 // string encoding. Never choose a winner between an example and a verdict.
-function singleVerdict(raw: string): Record<string, unknown> | undefined {
+export function singleVerdict(raw: string): Record<string, unknown> | undefined {
   let text = raw.trim()
   try {
     const decoded: unknown = JSON.parse(text)
@@ -78,11 +79,14 @@ function singleVerdict(raw: string): Record<string, unknown> | undefined {
   const json = text.slice(start, end + 1)
   try {
     const value = JSON.parse(json) as Record<string, unknown>
-    // JSON.parse silently keeps the last duplicate key. The verdict is flat;
-    // count real keys (skipping quoted string values and escaped quotes).
-    const keys = new Set<string>()
-    for (const token of json.matchAll(/("(?:\\.|[^"\\])*")(\s*:)?/g)) {
+    // JSON.parse silently keeps the last duplicate key. Track each nested
+    // object independently so different TODOs can share field names.
+    const stack: Set<string>[] = []
+    for (const token of json.matchAll(/("(?:\\.|[^"\\])*")(\s*:)?|[{}]/g)) {
+      if (token[0] === '{') stack.push(new Set())
+      if (token[0] === '}') stack.pop()
       if (!token[2]) continue
+      const keys = stack.at(-1)!
       const key = JSON.parse(token[1]!) as string
       if (keys.has(key)) return
       keys.add(key)
@@ -98,7 +102,7 @@ const VALID_DECISIONS = new Set<VerifierDecision>(['complete', 'blocked', 'conti
  * Returns undefined when the output is malformed or violates the contract
  * (for example continue with an empty continuationPrompt).
  */
-export function parseVerifierOutput(text: string): VerifierVerdict | undefined {
+export function parseVerifierOutput(text: string, todos?: PlanItem[]): (VerifierVerdict & { plan?: Proposal }) | undefined {
   const record = singleVerdict(text)
   if (!record) return
   const decision = record.decision
@@ -107,7 +111,14 @@ export function parseVerifierOutput(text: string): VerifierVerdict | undefined {
   if (!reason) return
   const continuationPrompt = typeof record.continuationPrompt === 'string' ? record.continuationPrompt.trim() : ''
   if (decision === 'continue' && !continuationPrompt) return
-  return { decision: decision as VerifierDecision, reason, continuationPrompt: decision === 'continue' ? continuationPrompt : '' }
+  let plan: Proposal | undefined
+  if (todos) {
+    try { plan = reconcile(record, todos) } catch { return }
+    const active = plan.todos.some(t => t.status === 'pending' || t.status === 'in_progress')
+    const blocked = plan.todos.some(t => t.status === 'blocked')
+    if (decision !== (active ? 'continue' : blocked ? 'blocked' : 'complete')) return
+  }
+  return { ...(plan ? { plan } : {}), decision: decision as VerifierDecision, reason, continuationPrompt: decision === 'continue' ? continuationPrompt : '' }
 }
 
 /** Deep-freeze a plain JSON-like value so LLM request snapshots stay immutable. */
@@ -196,6 +207,7 @@ export async function runGoalVerifier(
   signal: AbortSignal,
   records: readonly GoalVerificationRecord[] = [],
   log?: RequestLog,
+  managed?: { todos: PlanItem[]; pendingReview: string[] },
 ): Promise<VerificationOutcome> {
   const route = resolveVerifierRoute(agent, config)
   if (route === undefined) {
@@ -207,7 +219,7 @@ export async function runGoalVerifier(
   }
 
   const target = await withDefaultEffort(ctx.llm, route, signal)
-  const parts = verifierEvidenceParts(goal, agent.session.snapshotEvents(), records)
+  const parts = verifierEvidenceParts(goal, agent.session.snapshotEvents(), records, managed)
   const evidence = target.provider === 'openai-codex' ? parts : [parts.join('')]
   const messages: RequestMessage[] = evidence.map(text => freezeDeep({
     role: 'user' as const,
@@ -235,7 +247,7 @@ export async function runGoalVerifier(
         throw new InvalidVerdict(GOAL_FAILURE.toolCall)
       }
       const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim()
-      const parsed = parseVerifierOutput(text)
+      const parsed = parseVerifierOutput(text, managed?.todos)
       if (!parsed) throw new InvalidVerdict(GOAL_FAILURE.invalid)
       return parsed
     }, log)

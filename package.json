@@ -1,6 +1,6 @@
 {
   "name": "dsh-goal-verifier",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Three-state post-turn goal verifier (complete / blocked / continue) for DeepSeek Harness: disables update_goal, defers verification while subagents, background jobs, or session schedules are active, and adds Goal bar wait details plus a Session Panel goal status card with a per-round request chart.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -69,6 +69,7 @@
     "@deepseek-ai/dsh-agent-loop": "0.4.0-rc.1",
     "@deepseek-ai/dsh-session-data": "0.4.0-rc.1",
     "@deepseek-ai/dsh-session-projection": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tool-todo": "0.4.0-rc.1",
     "@deepseek-ai/dsh-tool-jobs": "0.4.0-rc.1",
     "@deepseek-ai/dsh-goal": "0.4.0-rc.1",
     "@deepseek-ai/dsh-jobs": "0.4.0-rc.1",

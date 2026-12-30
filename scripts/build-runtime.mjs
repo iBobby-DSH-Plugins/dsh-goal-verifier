@@ -15,6 +15,8 @@ await build({
     'src/goal-request.ts',
     'src/goal-adjustment.ts',
     'src/goal-todo.ts',
+    'src/plan-contract.ts',
+    'src/goal-plan.ts',
     'src/goal-round-requests.ts',
     'src/adjustment-log.ts',
     'src/host-contract.ts',

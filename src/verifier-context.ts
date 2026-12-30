@@ -144,6 +144,7 @@ export function verifierEvidenceParts(
   goal: GoalView,
   events?: readonly SessionEvent[],
   records: readonly GoalVerificationRecord[] = [],
+  managed?: { todos: import('./plan-contract.js').PlanItem[]; pendingReview: string[] },
 ): string[] {
   const { id, revision, objective, phase, roundsStarted, maxGoalRounds, createdAt } = goal
   const now = Date.now()
@@ -151,6 +152,7 @@ export function verifierEvidenceParts(
   // events to the prefix. Keep the entire live snapshot after that prefix.
   const snapshot = JSON.stringify({
     id, revision, objective, phase, round: roundsStarted, maxRounds: maxGoalRounds,
+    todos: managed?.todos, pendingReview: managed?.pendingReview,
     currentTime: new Date(now).toISOString(),
     elapsedSeconds: Math.max(0, Math.floor((now - createdAt) / 1000)),
   })

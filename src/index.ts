@@ -207,9 +207,9 @@ export async function apply(ctx: HostContext, config?: Config): Promise<void> {
     headers: Headers,
     next: () => Headers,
   ) => {
-    if (request.provider === 'opencode-go' && request.purpose === 'goal-verifier'
+    if (request.provider === 'opencode-go' && (request.purpose === 'goal-verifier' || request.purpose === 'goal-planner' || request.purpose === 'goal-block-review')
       && request.sessionId && !headers.has('x-opencode-session')) {
-      headers.set('x-opencode-session', `${request.sessionId}-verification`)
+      headers.set('x-opencode-session', `${request.sessionId}-${request.purpose === 'goal-verifier' ? 'verification' : request.purpose}`)
     }
     return next()
   })
@@ -224,11 +224,8 @@ export async function apply(ctx: HostContext, config?: Config): Promise<void> {
   const currentSelection = (): VerifierModelSelection => resolveEffectiveSelection(storedSelection, pluginDefaults)
   const currentVerifierConfig = (): VerifierConfig => selectionToVerifierConfig(currentSelection())
 
-  // 1. Hide update_goal, clean get_goal description, and suppress tool:goal prompt text.
-  ctx.effect(() => installGoalToolMask(ctx), 'goal-verifier: tool mask')
-
-  // 2. Install verifier-backed goal round driver with wakeup-source deferral & hot model config.
   const driver = installGoalVerifierDriver(ctx, currentVerifierConfig)
+  ctx.effect(() => installGoalToolMask(ctx, driver.updateTodos), 'goal-verifier: tool mask')
 
   // 3. Serve loopback-only status, SSE, and verifier model config endpoints when webServer is composed.
   ctx.inject(['webServer'], web => {

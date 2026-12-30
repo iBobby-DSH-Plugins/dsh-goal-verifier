@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import type { AssistantStreamFrame, RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
+import type { PlanItem } from './plan-contract.js'
 import { z } from 'zod'
 import type { GenerateOptions, GoalRef, Session, SessionEvent, StreamChunk } from './host-contract.js'
 import { escapeGoalPromptText } from './verifier.js'
@@ -62,7 +63,7 @@ function restore(session: Session, goal: GoalRef): Checklist | undefined {
   }
 }
 
-function reminder(todos: Checklist): string {
+function reminder(todos: Checklist | PlanItem[]): string {
   return [
     GOAL_TODO_CONTINUATION,
     '<current_todos>', escapeGoalPromptText(JSON.stringify(todos)), '</current_todos>',
@@ -72,7 +73,7 @@ function reminder(todos: Checklist): string {
 /** One guard per main agent. A retry stays inside the current step, bypassing pre-step. */
 export class GoalTodoGuard {
   private initialized = false
-  private todos?: Checklist
+  private todos?: Checklist | PlanItem[]
   private prepared?: PreparedRequest
   private discarded?: { id: Attempt; text: string }
   private consecutive = 0
@@ -157,11 +158,14 @@ export class GoalTodoGuard {
   }
 
   wrap(session: Session, goal: GoalRef, request: GenerateOptions, source: AsyncIterable<StreamChunk>,
-    canRedirect: () => Promise<boolean>): AsyncIterable<StreamChunk> {
+    canRedirect: () => Promise<boolean>, managed?: PlanItem[]): AsyncIterable<StreamChunk> {
     const pending = this.prepared
     if (!pending || pending.attempt !== undefined || pending.signal !== request.signal || pending.signal.aborted
       || !Object.isFrozen(request) || !Object.isFrozen(request.messages)) return source
-    if (!this.initialized) {
+    if (managed) {
+      this.initialized = true
+      this.todos = managed.length ? managed : undefined
+    } else if (!this.initialized) {
       this.initialized = true
       this.todos = restore(session, goal)
     }
@@ -182,7 +186,7 @@ export class GoalTodoGuard {
     return this.filter(pending, stream, source, this.todos, canRedirect)
   }
 
-  private async *filter(pending: PreparedRequest, stream: symbol, source: AsyncIterable<StreamChunk>, todos: Checklist,
+  private async *filter(pending: PreparedRequest, stream: symbol, source: AsyncIterable<StreamChunk>, todos: Checklist | PlanItem[],
     canRedirect: () => Promise<boolean>): AsyncIterable<StreamChunk> {
     // AgentLoop publishes start after opening the iterable, before pulling it.
     const id = pending.attempt

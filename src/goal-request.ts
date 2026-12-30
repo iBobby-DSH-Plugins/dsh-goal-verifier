@@ -2,11 +2,33 @@ import { BlockAssembler, LLM_FAILURE_CODES } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, HostContext } from './host-contract.js'
 import type { RequestLog } from './adjustment-log.js'
 
+/** A silent adapter must not hold the working agent indefinitely at pre-step.
+ * Each timed attempt gets its own signal and assembler, including the retry. */
+async function streamResponse(ctx: HostContext, options: GenerateOptions, owner: AbortSignal,
+  response: BlockAssembler, timeoutMs?: number) {
+  const signal = timeoutMs ? AbortSignal.any([owner, AbortSignal.timeout(timeoutMs)]) : owner
+  const stream = async () => {
+    for await (const chunk of ctx.llm.stream(timeoutMs ? { ...options, signal } : options)) {
+      signal.throwIfAborted()
+      response.push(chunk)
+    }
+    signal.throwIfAborted()
+  }
+  if (!timeoutMs) return stream()
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try { await Promise.race([stream(), cancelled]) }
+  finally { signal.removeEventListener('abort', abort) }
+}
+
 /** Reuse the exact request, with a fresh assembler per attempt. Never log content. */
 export async function goalRequest<T>(
   ctx: HostContext, options: GenerateOptions, signal: AbortSignal,
-  phase: 'startup' | 'work-summary' | 'verification',
-  read: (response: BlockAssembler) => T, log?: RequestLog,
+  phase: 'startup' | 'work-summary' | 'verification' | 'goal-planner' | 'goal-block-review',
+  read: (response: BlockAssembler) => T, log?: RequestLog, timeoutMs?: number,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted()
@@ -14,10 +36,7 @@ export async function goalRequest<T>(
     const startedAt = Date.now()
     let streamed = false
     try {
-      for await (const chunk of ctx.llm.stream(options)) {
-        signal.throwIfAborted()
-        response.push(chunk)
-      }
+      await streamResponse(ctx, options, signal, response, timeoutMs)
       signal.throwIfAborted()
       streamed = true
       // An adapter can abort independently of the caller. Only the owner's
