@@ -1,5 +1,6 @@
 import { BlockAssembler, LLM_FAILURE_CODES } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, HostContext } from './host-contract.js'
+import { PlanFault } from './plan-contract.js'
 import type { RequestLog } from './adjustment-log.js'
 
 /** A silent adapter must not hold the working agent indefinitely at pre-step.
@@ -24,7 +25,7 @@ async function streamResponse(ctx: HostContext, options: GenerateOptions, owner:
   finally { signal.removeEventListener('abort', abort) }
 }
 
-/** Reuse the exact request, with a fresh assembler per attempt. Never log content. */
+/** Retry with a fresh assembler. Only safe checklist validation hints may be appended. */
 export async function goalRequest<T>(
   ctx: HostContext, options: GenerateOptions, signal: AbortSignal,
   phase: 'startup' | 'work-summary' | 'verification' | 'goal-planner' | 'goal-block-review',
@@ -52,7 +53,9 @@ export async function goalRequest<T>(
       const status = failure?.status
       const retry = attempt === 1
       const usage = response.usage
+      const hint = streamed && error instanceof PlanFault ? error.diagnostic() : undefined
       const record = {
+        ...hint,
         sessionId: String(options.sessionId), startedAt, phase, attempt, retry, finish,
         provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort,
         code: typeof code === 'string' && (Object.hasOwn(LLM_FAILURE_CODES, code) || /^HTTP_[1-5][0-9]{2}$/.test(code))
@@ -64,6 +67,14 @@ export async function goalRequest<T>(
       log?.append(record, usage)
       ctx.logger.warn(`goal-verifier: ${phase} failed (${finish}), attempt ${attempt}, retry=${retry}`)
       if (!retry) throw error
+      if (hint) {
+        const message = options.messages[0]
+        const block = message?.content[0]
+        if (message?.role === 'user' && block?.type === 'text') {
+          const text = JSON.stringify({ ...JSON.parse(block.text), retryCorrection: hint })
+          options = { ...options, messages: [{ ...message, content: [{ type: 'text', text }] }] }
+        }
+      }
     }
   }
 }

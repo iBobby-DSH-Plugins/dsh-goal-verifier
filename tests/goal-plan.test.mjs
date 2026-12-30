@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { initialPlan, revisePlan, PlanFault } from '../lib/plan-contract.js'
 import { GoalPlan } from '../lib/goal-plan.js'
 import { goalRequest } from '../lib/goal-request.js'
 
@@ -48,4 +49,26 @@ test('a silent blocker adapter cannot hold the next step indefinitely or reuse i
   assert.notEqual(requests[0].signal, requests[1].signal)
   assert.ok(requests.every(r => r.signal.aborted))
   assert.equal(signal.aborted, false)
+})
+
+test('checklist patches retain host evidence, reopen changed work and reject unsafe revisions', () => {
+  const previous = [
+    { id: 'T1', content: 'one', status: 'completed', evidence: 'proof' },
+    { id: 'T2', content: 'two', status: 'in_progress' },
+    { id: 'T3', content: 'three', status: 'blocked', reason: 'offline' },
+  ]
+  const patch = { add: [{ id: 'T4', content: 'four' }], update: [{ id: 'T3', content: 'revised' }],
+    remove: ['T2'], changeReason: 'scope changed' }
+  const result = revisePlan(patch, previous)
+  assert.equal(result.todos[0], previous[0])
+  assert.deepEqual(result.todos.slice(1), [{ id: 'T3', content: 'revised', status: 'pending' },
+    { id: 'T4', content: 'four', status: 'pending' }])
+  assert.throws(() => revisePlan(patch, previous, true), /addition_only/)
+  assert.throws(() => revisePlan({ ...patch, remove: ['T3'] }, previous), /duplicate_id/)
+  assert.throws(() => revisePlan({ ...patch, add: [previous[0]] }, previous), /invalid_shape/)
+  assert.throws(() => revisePlan({ ...patch, add: [{ id: 'T1.1', content: 'a' }] }, previous), /overlapping_ids/)
+  assert.throws(() => revisePlan({ ...patch, add: [], update: [], remove: ['T1','T2','T3'] }, previous), /empty_checklist/)
+  assert.throws(() => initialPlan({ todos: previous }), /initial_status/)
+  assert.throws(() => revisePlan({ ...patch, remove: ['secret data'] }, previous),
+    e => e instanceof PlanFault && e.diagnostic().todoId === undefined)
 })

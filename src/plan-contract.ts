@@ -12,10 +12,9 @@ function justified(item: z.infer<typeof updateFields>) {
 const updateFields = z.strictObject(fields)
 const item = updateFields.extend({ content: text }).refine(justified)
 export type PlanItem = z.infer<typeof item>
-export const checklist = z.array(item).min(1).refine(items =>
-  new Set(items.map(t => t.id)).size === items.length &&
-  new Set(items.map(t => t.content)).size === items.length &&
-  !items.some(parent => items.some(t => t.id.startsWith(parent.id + '.'))))
+export const checklist = z.array(item).refine(items => {
+  try { checkedPlan(items); return true } catch { return false }
+})
 
 export const updates = z.strictObject({
   updates: z.array(updateFields.refine(justified)).min(1).refine(list => new Set(list.map(t => t.id)).size === list.length),
@@ -56,16 +55,93 @@ export type Proposal = z.infer<typeof proposal>
 
 /** An unchanged objective cannot lose obligations. Preserve the parent ID on
  * rewrites; a split replaces it with multiple stable child IDs. */
-export function reconcile(raw: unknown, previous: PlanItem[], scopeChanged = false): Proposal {
+export function reconcile(raw: unknown, previous: PlanItem[]): Proposal {
   const plan = proposal.parse(raw)
   let changed = false
   for (const old of previous) {
     const current = plan.todos.find(t => t.id === old.id)
-    if (!current && !scopeChanged && plan.todos.filter(t => t.id.startsWith(old.id + '.')).length < 2) {
+    if (!current && plan.todos.filter(t => t.id.startsWith(old.id + '.')).length < 2) {
       throw new Error('Unaccounted TODO')
     }
     if (!current || current.content !== old.content || current.status !== old.status) changed = true
   }
   if (changed && !plan.changeReason) throw new Error('Missing plan change reason')
   return plan
+}
+
+/** Only allowlisted categories and syntactically valid IDs can cross the
+ * diagnostics boundary. Never copy model strings or Zod messages into logs. */
+export class PlanFault extends Error {
+  constructor(readonly category: 'invalid_json' | 'invalid_shape' | 'invalid_response' | 'initial_status'
+    | 'unknown_id' | 'duplicate_id' | 'duplicate_content' | 'overlapping_ids' | 'empty_checklist'
+    | 'existing_id' | 'invalid_review' | 'missing_addition' | 'addition_only', readonly todoId?: string) {
+    super(category)
+  }
+  diagnostic() {
+    return { validation: this.category, todoId: this.todoId && this.todoId.length <= 48 && id.safeParse(this.todoId).success
+      ? this.todoId : undefined }
+  }
+}
+
+const change = z.strictObject({ id, content: text })
+const patch = z.strictObject({
+  add: z.array(change), update: z.array(change), remove: z.array(id), changeReason: text,
+})
+
+function parsePlanData<T>(schema: z.ZodType<T>, raw: unknown): T {
+  if (!raw) throw new PlanFault('invalid_json')
+  const parsed = schema.safeParse(raw)
+  if (parsed.success) return parsed.data
+  const [field, index] = parsed.error.issues[0]?.path ?? []
+  if (typeof field === 'string' && typeof index === 'number') {
+    const list = (raw as Record<string, unknown>)[field]
+    const entry = Array.isArray(list) ? list[index] : undefined
+    const key = typeof entry === 'string' ? entry : entry?.id
+    throw new PlanFault('invalid_shape', typeof key === 'string' ? key : undefined)
+  }
+  throw new PlanFault('invalid_shape')
+}
+
+function checkedPlan(todos: PlanItem[], changeReason?: string): Proposal {
+  if (!todos.length) throw new PlanFault('empty_checklist')
+  const ids = new Set<string>(), contents = new Set<string>()
+  for (const t of todos) {
+    if (ids.has(t.id)) throw new PlanFault('duplicate_id', t.id)
+    if (contents.has(t.content)) throw new PlanFault('duplicate_content', t.id)
+    ids.add(t.id)
+    contents.add(t.content)
+    if (todos.some(child => child.id.startsWith(t.id + '.'))) throw new PlanFault('overlapping_ids', t.id)
+  }
+  return { todos, changeReason }
+}
+
+export function initialPlan(raw: unknown): Proposal {
+  const plan = parsePlanData(z.strictObject({ todos: z.array(item), changeReason: text.optional() }), raw)
+  const invalid = plan.todos.find(t => t.status !== 'pending')
+  if (invalid) throw new PlanFault('initial_status', invalid.id)
+  return checkedPlan(plan.todos, plan.changeReason)
+}
+
+/** A patch has no authority to assign statuses. New or materially revised
+ * outcomes start pending. Only the host carries forward earlier evidence. */
+export function revisePlan(raw: unknown, prior: PlanItem[], extendOnly = false): Proposal {
+  const { add, update, remove, changeReason } = parsePlanData(patch, raw)
+  if (extendOnly && (update.length || remove.length)) throw new PlanFault('addition_only')
+  if (extendOnly && !add.length) throw new PlanFault('missing_addition')
+  const seen = new Set<string>()
+  for (const key of [...remove, ...update.map(t => t.id), ...add.map(t => t.id)]) {
+    if (seen.has(key)) throw new PlanFault('duplicate_id', key)
+    seen.add(key)
+  }
+  const old = new Set(prior.map(t => t.id))
+  for (const key of [...remove, ...update.map(t => t.id)]) {
+    if (!old.has(key)) throw new PlanFault('unknown_id', key)
+  }
+  for (const t of add) if (old.has(t.id)) throw new PlanFault('existing_id', t.id)
+  const pending = (t: z.infer<typeof change>): PlanItem => ({ ...t, status: 'pending' })
+  const todos = prior.filter(t => !remove.includes(t.id)).map(t => {
+    const replacement = update.find(entry => entry.id === t.id)
+    return replacement && replacement.content !== t.content ? pending(replacement) : t
+  })
+  return checkedPlan([...todos, ...add.map(pending)], changeReason)
 }

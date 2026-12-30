@@ -181,6 +181,22 @@ describe('HTTP / SSE wait-status API and Client UI bundle', () => {
     assert.equal(command.buildViewNode, project)
   })
 
+  it('renders a localized live planning divider without claiming a verification iteration', () => {
+    const client = loadClientBundle()
+    for (const labels of [client.LABELS_ZH, client.LABELS_EN]) {
+      for (const updating of [false, true]) {
+        const html = renderToStaticMarkup(React.createElement(client.GoalPlanningDivider, {
+          labels, progress: { goalId: 'goal', startedAt: Date.now() - 65000, updating },
+        }))
+        assert.ok(html.includes(updating ? labels.updatingTodos : labels.creatingTodos))
+        assert.match(html, /role="status"/)
+        assert.match(html, /dgv-divider-label-running/)
+        assert.match(html, /1m [56]s/)
+        assert.doesNotMatch(html, /Iteration|迭代|data-goal-verifier-iteration/)
+      }
+    }
+  })
+
   it('loads client bundle, formats ZH/EN waiting badge, and locates GoalBar action insertion point', () => {
     const menus = []
     const client = loadClientBundle(menus)

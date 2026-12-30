@@ -49,7 +49,14 @@ export interface WakeupItem {
 }
 
 /** High-level live driver state for the current session's goal. */
-export type GoalVerifierPhase = 'idle' | 'waiting' | 'verifying'
+export type GoalVerifierPhase = 'idle' | 'waiting' | 'planning' | 'verifying'
+
+/** Transient pre-step work, never an iteration or a persisted verification. */
+export interface GoalPlanningProgress {
+  readonly goalId: string
+  readonly startedAt: number
+  readonly updating: boolean
+}
 
 /** Visible lifecycle state for one post-turn goal verification divider row. */
 export type GoalVerificationOutcome =
@@ -113,6 +120,7 @@ export interface GoalVerifierStatusSnapshot {
   readonly goalActive: boolean
   /** Current driver phase for the session. */
   readonly phase: GoalVerifierPhase
+  readonly planning?: GoalPlanningProgress
   /** Active auto-wakeup items currently deferring verification (empty unless waiting). */
   readonly items: readonly WakeupItem[]
   /** Ordered post-turn verification timeline records for this session (live + persisted). */

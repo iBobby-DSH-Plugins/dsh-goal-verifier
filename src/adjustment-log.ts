@@ -14,6 +14,7 @@ export interface AdjustmentRecord {
   goalId: string
   revision: number
   appliedRevision?: number
+  checklist?: 'keep' | 'extend' | 'revise'
   startedAt: number
   provider?: string
   model?: string

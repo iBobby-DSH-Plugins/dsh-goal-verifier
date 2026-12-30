@@ -5,11 +5,12 @@ import { z } from 'zod'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import type { Agent, GoalView, HostContext, UserMessage } from './host-contract.js'
-import { applyReviews, proposal, reconcile, updates } from './plan-contract.js'
+import { applyReviews, proposal, initialPlan, revisePlan, PlanFault, updates } from './plan-contract.js'
 import type { PlanItem, Proposal } from './plan-contract.js'
 import { escapeGoalPromptText, resolveVerifierRoute, singleVerdict, withDefaultEffort } from './verifier.js'
 import type { VerifierConfig } from './verifier.js'
 import { goalRequest } from './goal-request.js'
+import type { GoalPlanningProgress } from './protocol.js'
 import type { RequestLog } from './adjustment-log.js'
 import { sessionFileStem } from './verification-store.js'
 import { dshHome } from './model-config-store.js'
@@ -36,7 +37,7 @@ const stored = proposal.extend({
   pendingReview: z.array(z.string()), history: z.array(history),
 })
 type Stored = z.infer<typeof stored>
-const digest = (goal: GoalView) => createHash('sha256').update(goal.objective).digest('hex')
+const digest = (goal: Pick<GoalView, 'objective'>) => createHash('sha256').update(goal.objective).digest('hex')
 const evidenceKey = (todos: PlanItem[], except: string) => createHash('sha256').update(JSON.stringify(
   todos.filter(t => t.id !== except && t.status === 'completed').map(t => [t.id, t.evidence]))).digest('hex')
 const xml = (tag: string, data: unknown) =>
@@ -49,20 +50,30 @@ export class GoalPlan {
   private readonly path: string
   private controller = new AbortController()
   private reviewing?: Promise<void>
+  private planning?: GoalPlanningProgress
   private notices: string[] = []
   private receipt?: string
   private sentTurn?: number
   private lastWrite?: number
   private readonly failed = new Set<string>()
   private retryAfterResume = true
+  private extension?: { goalId: string; revision: number }
 
   constructor(private ctx: HostContext, private agent: Agent, private current: () => GoalView | undefined,
-    private config: () => VerifierConfig, private log: RequestLog, home = dshHome()) {
+    private config: () => VerifierConfig, private log: RequestLog, home = dshHome(),
+    private progressChanged?: () => void) {
     this.path = join(home, 'plugin', 'data', 'goal-verifier', 'plans', sessionFileStem(agent.session.id) + '.json')
   }
 
+  get progress() { return this.planning }
+
   cancel() {
+    this.extension = undefined
     this.controller.abort()
+    if (this.planning) {
+      this.planning = undefined
+      this.progressChanged?.()
+    }
     this.controller = new AbortController()
     this.reviewing = undefined
     this.failed.clear()
@@ -130,6 +141,41 @@ export class GoalPlan {
     return plan?.todos.filter(t => t.status === 'pending' || t.status === 'in_progress' || plan.pendingReview.includes(t.id))
   }
 
+  adjusted(before: GoalView, after: GoalView, impact: 'keep' | 'extend' | 'revise') {
+    if (impact === 'revise' || before.id !== after.id || this.current()?.revision !== after.revision
+      || this.current()?.id !== after.id) return
+    const prior = this.snapshot(before)
+    if (!prior) return
+    if (impact === 'extend') {
+      this.extension = { goalId: after.id, revision: after.revision }
+      return
+    }
+    try { this.save({ ...prior, digest: digest(after) }) }
+    catch { this.ctx.logger.warn('goal-verifier: could not retain checklist, replanning') }
+  }
+
+  private previousObjective(prior: Stored) {
+    const events = this.agent.session.snapshotEvents()
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!
+      if (event.type !== 'goal/change') continue
+      const change = event.data
+      if (change.operation === 'clear' || change.goal.id !== prior.goalId) break
+      if (digest(change.goal) === prior.digest) return change.goal.objective
+    }
+  }
+
+  private applyEdit(goal: GoalView, prior: Stored, next: Proposal) {
+    // Entries untouched by revisePlan retain object identity, including their
+    // evidence and any in-flight review interrupted by the objective change.
+    const retained = new Set(next.todos.filter(t => prior.todos.includes(t)).map(t => t.id))
+    this.save({ ...prior, ...next, digest: digest(goal),
+      pendingReview: prior.pendingReview.filter(id => retained.has(id)),
+      history: prior.history.filter(h => h.replacements.every(id => retained.has(id))) })
+    this.retryAfterResume = true
+    this.publish()
+  }
+
   accept(goal: GoalView, next: Proposal) {
     this.failed.clear()
     this.save({ ...next, version: 1, goalId: goal.id, digest: digest(goal), sessionId: this.agent.session.id,
@@ -151,9 +197,15 @@ export class GoalPlan {
     }, signal, purpose, response => {
       const blocks = response.blocks()
       if (response.finish.kind !== 'stop' || blocks.some(b => b.type !== 'text' && b.type !== 'reasoning')) {
-        throw new Error('Invalid plan response')
+        throw new PlanFault('invalid_response')
       }
-      return parse(singleVerdict(blocks.flatMap(b => b.type === 'text' ? [b.text] : []).join('')))
+      const result = singleVerdict(blocks.flatMap(b => b.type === 'text' ? [b.text] : []).join(''))
+      if (!result) throw new PlanFault('invalid_json')
+      try { return parse(result) }
+      catch (error) {
+        if (error instanceof PlanFault) throw error
+        throw new PlanFault(purpose === 'goal-block-review' ? 'invalid_review' : 'invalid_shape')
+      }
     }, this.log, purpose === 'goal-block-review' ? 90_000 : 180_000)
   }
 
@@ -257,18 +309,33 @@ export class GoalPlan {
     if (!prior || prior.digest !== digest(goal)) {
       const last = this.agent.session.deriveMessages().findLast(m => m.source.kind === 'compact-checkpoint')
       const checkpoint = last?.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
-      const job = this.ctx.agents.withoutInitiator(() => this.request('goal-planner', {
-        objective: goal.objective, checkpoint, previousTodos: prior?.todos,
-      }, owner, raw => {
-        const result = reconcile(raw, prior?.todos ?? [], !!prior)
-        if (result.todos.some(t => t.status !== 'pending' && !prior?.todos.some(old =>
-          old.id === t.id && old.content === t.content && old.status === t.status
-          && old.evidence === t.evidence && old.reason === t.reason))) throw new Error('Unsupported initial status')
-        return result
-      }))
-      const next = await Promise.race([job, cancelled])
-      if (!next || owner.aborted || this.current()?.revision !== goal.revision || this.current()?.id !== goal.id) return
-      this.accept(goal, next)
+      const progress = this.planning = { goalId: goal.id, updating: !!prior, startedAt: Date.now() }
+      try {
+        this.progressChanged?.()
+        const extendOnly = this.extension?.goalId === goal.id && this.extension.revision === goal.revision
+        const job = this.ctx.agents.withoutInitiator(() => this.request('goal-planner', {
+          objective: goal.objective, checkpoint, previousTodos: prior?.todos,
+          ...(prior ? { previousObjective: this.previousObjective(prior), extendOnly } : {}),
+        }, owner, raw => prior ? revisePlan(raw, prior.todos, extendOnly) : initialPlan(raw)))
+        let next: Proposal | undefined
+        try { next = await Promise.race([job, cancelled]) }
+        catch (error) {
+          // Only a positively classified addition can safely keep the old work.
+          // Never run obsolete tasks after a removal, restriction or manual edit.
+          if (!prior || !extendOnly || owner.aborted) throw error
+          next = { todos: prior.todos,
+            changeReason: 'Checklist extension unavailable. Cover all additions in the updated objective even if absent from this list.' }
+        }
+        if (!next || owner.aborted || this.current()?.revision !== goal.revision || this.current()?.id !== goal.id) return
+        if (prior) this.applyEdit(goal, prior, next)
+        else this.accept(goal, next)
+      } finally {
+        // A cancelled request can settle after a replacement has taken over.
+        if (this.planning === progress) {
+          this.planning = undefined
+          this.progressChanged?.()
+        }
+      }
       this.sentTurn = turn
       refresh = true
     }

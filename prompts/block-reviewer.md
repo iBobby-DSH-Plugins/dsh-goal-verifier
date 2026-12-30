@@ -21,3 +21,6 @@ in the user's language. Always give a specific reason. For each ID choose one:
 If a previous approach failed, use the new evidence to offer a distinct route or
 recognize the blocker. Never treat another blocked item as a reason to stop
 independent work.
+
+If retryCorrection is present, correct the indicated validation error and return
+only the required JSON.

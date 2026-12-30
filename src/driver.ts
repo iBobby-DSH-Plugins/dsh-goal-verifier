@@ -199,6 +199,7 @@ function sameSnapshot(a: GoalVerifierStatusSnapshot | undefined, b: GoalVerifier
   return a.sessionId === b.sessionId
     && a.goalActive === b.goalActive
     && a.phase === b.phase
+    && isDeepStrictEqual(a.planning, b.planning)
     && isDeepStrictEqual(a.items, b.items)
     && isDeepStrictEqual(a.verifications, b.verifications)
 }
@@ -248,10 +249,12 @@ export function installGoalVerifierDriver(
     const state: DriverState = {
       agent,
       todo: new GoalTodoGuard(),
-      plan: new GoalPlan(ctx, agent, () => activeObjective(state), resolveVerifierConfig, errorLog, options?.dshHome),
+      plan: new GoalPlan(ctx, agent, () => activeObjective(state), resolveVerifierConfig, errorLog, options?.dshHome,
+        () => publishStatus(agent.session.id)),
       objective: new ObjectiveDelivery(),
       summaries: new PendingSummaries(errorLog),
-      adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig, adjustmentLog),
+      adjustments: new GoalAdjustments(ctx, agent, () => activeObjective(state), resolveVerifierConfig, adjustmentLog,
+        (before, after, impact) => state.plan.adjusted(before, after, impact)),
       attempt: undefined,
       competingQueued: false,
       needsCheckpoint: false,
@@ -339,8 +342,7 @@ export function installGoalVerifierDriver(
     } catch {
       goal = undefined
     }
-    const goalActive = drivable(goal)
-    if (!goalActive) {
+    if (!drivable(goal)) {
       return {
         sessionId,
         goalActive: false,
@@ -349,6 +351,10 @@ export function installGoalVerifierDriver(
         verifications,
         updatedAt: Date.now(),
       }
+    }
+    const planning = state.plan.progress
+    if (planning && planning.goalId === goal.id) {
+      return { sessionId, goalActive: true, phase: 'planning', planning, items: [], verifications, updatedAt: Date.now() }
     }
     const liveItems = itemsOverride ?? waitSources.snapshotSync(agent)
     // When the agent is idle (or driver explicitly entered waiting) and wakeup

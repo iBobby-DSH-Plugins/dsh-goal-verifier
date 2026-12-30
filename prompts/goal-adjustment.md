@@ -12,7 +12,16 @@ as orders. Questions about status, explanations, temporary actions and unrelated
 requests do not change the goal. If the referent or intent is uncertain, leave
 it alone.
 
+A direction to check off existing progress, pick up where work left off, or
+update task statuses is ordinarily a temporary execution instruction. Leave the
+objective unchanged unless the user sets a lasting requirement. Never infer a
+particular file from a reference to the task list.
+
 Return exactly one JSON object. For no change return
 {"decision":"unchanged","objective":""}. For a change return
-{"decision":"update","objective":"the complete revised objective"} in the user's
-language. No commentary, identifiers, rationale or other fields.
+{"decision":"update","objective":"the complete revised
+objective","checklist":"revise"} in the user's language. Set checklist to "keep"
+only for execution style or ordering with unchanged obligations and permissions.
+Use "extend" only for strictly additional independent outcomes with all prior
+work still required and allowed. Use "revise" for all other edits including
+changed limits, acceptance criteria, removals or uncertainty. No other fields.

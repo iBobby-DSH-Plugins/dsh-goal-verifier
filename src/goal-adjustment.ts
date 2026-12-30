@@ -31,17 +31,19 @@ async function requestAdjustment(
   signal.throwIfAborted()
 }
 
-function parseAdjustment(assembler: BlockAssembler): string | undefined {
+type ChecklistImpact = 'keep' | 'extend' | 'revise'
+function parseAdjustment(assembler: BlockAssembler): { objective: string; checklist: ChecklistImpact } | undefined {
   if (assembler.finish.kind !== 'stop' || assembler.blocks().some(b => b.type !== 'text' && b.type !== 'reasoning')) {
     throw new Error('Incomplete Goal adjustment')
   }
   const raw = assembler.blocks().flatMap(block => block.type === 'text' ? [block.text] : []).join('')
-  const result = JSON.parse(raw) as { decision?: unknown; objective?: unknown }
+  const result = JSON.parse(raw) as { decision?: unknown; objective?: unknown; checklist?: unknown }
   if (result?.decision === 'unchanged') return
   if (result?.decision !== 'update' || typeof result.objective !== 'string' || !result.objective.trim()) {
     throw new Error('Invalid Goal adjustment')
   }
-  return result.objective.trim()
+  return { objective: result.objective.trim(),
+    checklist: result.checklist === 'keep' || result.checklist === 'extend' ? result.checklist : 'revise' }
 }
 
 /** Reconsider all uncommitted messages together when input arrives in flight.
@@ -59,6 +61,7 @@ export class GoalAdjustments {
     private readonly ctx: HostContext, private readonly agent: Agent,
     private readonly current: () => GoalView | undefined, private readonly config: () => VerifierConfig,
     private readonly log: AdjustmentLog,
+    private readonly adjusted?: (before: GoalView, after: GoalView, impact: ChecklistImpact) => void,
   ) {}
 
   invalidate(manualEdit = false): void {
@@ -152,7 +155,9 @@ export class GoalAdjustments {
       signal.throwIfAborted()
       if (assembler.finish.kind === 'error' || assembler.finish.kind === 'aborted') throw new Error('Request failed')
       record.outcome = 'invalid_output'
-      const objective = parseAdjustment(assembler)
+      const adjustment = parseAdjustment(assembler)
+      const objective = adjustment?.objective
+      if (adjustment) record.checklist = adjustment.checklist
       record.decision = objective === undefined ? 'unchanged' : 'update'
       const latest = this.current()
       if (latest?.id !== goal.id || latest.revision !== goal.revision) {
@@ -168,6 +173,7 @@ export class GoalAdjustments {
           const updated = this.ctx.goals.edit(this.agent, { id: goal.id, revision: goal.revision }, { objective })
           record.appliedRevision = updated.revision
           record.outcome = 'updated'
+          this.adjusted?.(goal, updated, adjustment!.checklist)
         } finally {
           this.committing = false
         }

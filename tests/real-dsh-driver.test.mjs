@@ -2354,6 +2354,69 @@ describe('verifier-owned Goal plan', () => {
   const terminal = (decision, todos) => json({ decision, todos, reason: 'checked evidence', continuationPrompt: '' })
   const payload = req => JSON.parse(req.messages[0].content[0].text)
   const snapshots = agent => agent.session.snapshotEvents().filter(e => e.type === 'todo/write').map(e => e.data.todos)
+  it('shows only actual checklist planning between startup compaction and work, including retries', async () => {
+    const compact = Promise.withResolvers(), plan = Promise.withResolvers()
+    let attempts = 0
+    const { ctx, agent, adapter, routes } = await createRealHarness(req => {
+      if (req.purpose === 'goal-planner') return ++attempts === 1 ? json({ todos: [] }) : plan.promise
+      return attempts === 0 ? textChunks('prior answer') : 'hang'
+    }, { todo: true, startup: () => compact.promise })
+    const status = async () => (await fetchStatus(routes, agent.id)).body
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'earlier' }] }))
+    await agent.whenIdle()
+    const goal = ctx.goals.create(agent, { objective: 'test planning' })
+    await waitFor(() => adapter.startups.length)
+    assert.equal((await status()).planning, undefined)
+    compact.resolve(textChunks('prior evidence'))
+    await waitFor(() => attempts === 2)
+    const live = await status()
+    assert.equal(live.phase, 'planning')
+    assert.equal(live.planning.goalId, goal.id)
+    assert.equal(live.planning.updating, false)
+    assert.ok(live.planning.startedAt > 0)
+    assert.deepEqual((await status()).planning, live.planning)
+    assert.deepEqual(live.verifications, [])
+    assert.doesNotMatch(JSON.stringify(live), /prior evidence|test planning/)
+    plan.resolve(json({ todos: initial }))
+    await waitFor(() => adapter.requests.filter(req => !req.purpose).length === 2)
+    assert.equal((await status()).planning, undefined)
+    assert.equal((await status()).phase, 'idle')
+    ctx.goals.clear(agent, goal)
+  })
+
+  it('removes the live planning state when the goal is cleared during a pending request', async () => {
+    const { ctx, agent, adapter, routes } = await createRealHarness(() => 'hang', { todo: true })
+    const goal = ctx.goals.create(agent, { objective: 'cancel before work' })
+    await waitFor(() => adapter.requests.length === 1)
+    assert.equal((await fetchStatus(routes, agent.id)).body.phase, 'planning')
+    ctx.goals.clear(agent, goal)
+    const { body } = await fetchStatus(routes, agent.id)
+    assert.ok(adapter.requests[0].signal.aborted)
+    assert.equal(body.phase, 'idle')
+    assert.equal(body.planning, undefined)
+    assert.deepEqual(body.verifications, [])
+  })
+
+  it('clears planning progress on pause and distinguishes an edited checklist from a fresh goal', async () => {
+    const { ctx, agent, adapter, routes } = await createRealHarness(req =>
+      req.purpose === 'goal-planner' && !payload(req).previousTodos ? json({ todos: initial }) : 'hang',
+    { todo: true })
+    const status = async () => (await fetchStatus(routes, agent.id)).body
+    ctx.goals.create(agent, { objective: 'initial objective' })
+    await waitFor(() => adapter.requests.some(req => !req.purpose))
+    ctx.goals.pause(agent, ctx.goals.get(agent))
+    await agent.whenIdle()
+    ctx.goals.edit(agent, ctx.goals.get(agent), { objective: 'changed objective' })
+    if (ctx.goals.get(agent).phase === 'paused') ctx.goals.resume(agent, ctx.goals.get(agent))
+    await waitFor(() => adapter.requests.filter(req => req.purpose === 'goal-planner').length === 2)
+    assert.equal((await status()).planning.updating, true)
+    ctx.goals.pause(agent, ctx.goals.get(agent))
+    assert.equal((await status()).planning, undefined)
+    await agent.whenIdle()
+    ctx.goals.clear(agent, ctx.goals.get(agent))
+    assert.equal((await status()).phase, 'idle')
+  })
+
   it('reviews a batch before the next step, preserves confirmed blockers and exposes edits exactly once', async () => {
     let n = 0
     const { ctx, agent, adapter } = await createRealHarness(req => {
@@ -2475,7 +2538,7 @@ describe('verifier-owned Goal plan', () => {
     let n = 0
     const { ctx, agent, adapter } = await createRealHarness(req => {
       if (req.purpose === 'goal-planner') return json(payload(req).objective === 'new scope'
-        ? { todos: [item('T3', 'replacement')], changeReason: 'user replaced target' } : { todos: initial })
+        ? { add: [{ id: 'T3', content: 'replacement' }], update: [], remove: ['T1', 'T2'], changeReason: 'user replaced target' } : { todos: initial })
       if (req.purpose === 'goal-block-review') return 'hang'
       if (req.purpose === 'goal-verifier') return terminal('complete', payload(req).goal.todos)
       if (++n === 1) return write('wait', blocked('T1'))
@@ -2536,15 +2599,75 @@ describe('verifier-owned Goal plan', () => {
     assert.deepEqual(snapshots(agent).at(-1), [{ content: 'T1 new sample', status: 'completed' }])
   })
 
+  it('keeps completed evidence and retries interrupted reviews on a minimal edit, with safe correction hints', async () => {
+    let steps = 0, edits = 0, reviews = 0
+    const { ctx, agent, adapter } = await createRealHarness(req => {
+      if (req.purpose === 'goal-planner') {
+        if (!payload(req).previousTodos) return json({ todos: initial })
+        if (++edits === 1) return json({ add: [], remove: ['T77'], update: [], changeReason: 'private invalid output' })
+        return json({ add: [], remove: [], update: [], changeReason: 'ordering only' })
+      }
+      if (req.purpose === 'goal-block-review') return ++reviews === 1 ? 'hang'
+        : json({ reviews: [{ id: 'T2', decision: 'confirmed', reason: 'no device' }] })
+      if (req.purpose === 'goal-verifier') return terminal('blocked', payload(req).goal.todos)
+      return ++steps === 1 ? write('check', completed('T1'), blocked('T2')) : textChunks('device required')
+    }, { todo: true })
+    ctx.goals.create(agent, { objective: 'original scope' })
+    await waitFor(() => reviews === 1)
+    ctx.goals.edit(agent, ctx.goals.get(agent), { objective: 'original scope in reverse order' })
+    await waitFor(() => ctx.goals.get(agent).phase === 'blocked')
+    const retry = payload(adapter.requests.filter(r => r.purpose === 'goal-planner').at(-1))
+    assert.equal(retry.previousObjective, 'original scope')
+    assert.deepEqual(retry.retryCorrection, { validation: 'unknown_id', todoId: 'T77' })
+    assert.doesNotMatch(JSON.stringify(retry), /private invalid output/)
+    assert.equal(reviews, 2)
+    const latest = payload(adapter.requests.at(-1)).goal
+    assert.equal(latest.todos[0].evidence, 'checked T1')
+    assert.equal(latest.todos[1].status, 'blocked')
+    assert.deepEqual(latest.pendingReview, [])
+  })
+
+  for (const checklist of ['keep', 'extend', 'revise']) {
+    it('applies adjustment impact ' + checklist + ' without running obsolete work after failed edits', async () => {
+      const revised = 'updated objective ' + checklist
+      let calls = 0, steps = 0
+      const { ctx, agent, adapter } = await createRealHarness(async req => {
+        if (req.purpose === 'goal-planner') return ++calls === 1 ? json({ todos: initial }) : json({ invalid: true })
+        if (++steps === 1) return toolCallChunks('send', 'send_input', {})
+        if (steps === 2) {
+          await waitFor(() => ctx.goals.get(agent).objective === revised)
+          return toolCallChunks('read', 'read_input', {})
+        }
+        return 'hang'
+      }, { todo: true, adjust: () => json({ decision: 'update', objective: revised, checklist }) })
+      registerAction(ctx, 'send_input', async () => {
+        agent.inject(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'change' }] }))
+        return 'ok'
+      })
+      registerAction(ctx, 'read_input', async () => 'ok')
+      ctx.goals.create(agent, { objective: 'original' })
+      await waitFor(() => steps === 3 || ctx.goals.get(agent).activation === 'disarmed')
+      assert.equal(calls, checklist === 'keep' ? 1 : 3)
+      assert.equal(steps, checklist === 'revise' ? 2 : 3)
+      if (steps === 3) {
+        const input = requestText(adapter.requests.at(-1))
+        assert.ok(input.includes(revised))
+        assert.equal(input.includes('Checklist extension unavailable'), checklist === 'extend')
+      }
+      ctx.goals.clear(agent, ctx.goals.get(agent))
+    })
+  }
+
   it('disarms on planner failure and retries safely on resume before letting the main agent work', async () => {
     let calls = 0, work = 0
-    const { ctx, agent, adapter } = await createRealHarness(req => {
+    const { ctx, agent, adapter, routes } = await createRealHarness(req => {
       if (req.purpose === 'goal-planner') return ++calls <= 2 ? json({ todos: [] }) : json({ todos: initial })
       if (req.purpose === 'goal-verifier') return terminal('complete', payload(req).goal.todos)
       return ++work === 1 ? write('pass', completed('T1'), completed('T2')) : textChunks('ready')
     }, { todo: true })
     ctx.goals.create(agent, { objective: 'test recovery' })
     await waitFor(() => ctx.goals.get(agent).activation === 'disarmed' && agent.status === 'idle')
+    assert.equal((await fetchStatus(routes, agent.id)).body.planning, undefined)
     assert.equal(calls, 2)
     assert.equal(work, 0)
     assert.equal(agent.inbox.nextTurn.length, 0)

@@ -27,6 +27,7 @@ import { createPortal } from 'react-dom'
 import { Button, IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { GOAL_START } from './protocol.js'
 import type {
+  GoalPlanningProgress,
   GoalVerificationOutcome,
   GoalVerificationRecord,
   GoalVerifierStatusSnapshot,
@@ -115,6 +116,8 @@ interface ClientContext {
 export const LABELS_ZH = {
   waitingBadge: '正在等待自动唤醒',
   verifyingBadge: '正在核验目标',
+  creatingTodos: '正在创建目标 · 生成 TODO',
+  updatingTodos: '正在更新目标的 TODO',
   popoverTitle: (count: number) => `正在等待以下任务完成后自动唤醒（${count}）`,
   verifyingTitle: '正在核验当前目标状态',
   verifyingBody: '本轮已结束且无待唤醒任务，核验器正在判断目标是否已完成、被阻塞或需要继续下一轮。',
@@ -185,6 +188,8 @@ export const LABELS_ZH = {
 export const LABELS_EN = {
   waitingBadge: 'Waiting for auto-wakeup',
   verifyingBadge: 'Verifying goal',
+  creatingTodos: 'Creating goal · Generating TODOs',
+  updatingTodos: 'Updating goal TODOs',
   popoverTitle: (count: number) => `Waiting for automatic wake-up (${count})`,
   verifyingTitle: 'Verifying goal state',
   verifyingBody: 'No wake-up tasks remain; the post-turn verifier is checking whether the goal is complete, blocked, or needs another round.',
@@ -320,6 +325,7 @@ const STYLE_CSS = [
   '.dgv-turn-dividers { order: 99; display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; margin-top: -2px; }',
   '.dgv-divider-item { display: flex; flex-direction: column; width: 100%; min-width: 0; }',
   '.dgv-divider-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; padding: 4px 0; border: none; background: transparent; color: var(--dsw-alias-label-tertiary, rgba(255,255,255,0.55)); font: inherit; font-size: var(--dsh-content-font-size-secondary, 13px); line-height: calc(20px + var(--dsh-content-font-delta, 0px)); text-align: center; }',
+  '.dgv-divider-row[data-goal-planning] { margin: 0 auto; width: calc(100% - 2 * var(--dsh-composer-side-clearance) - 4 * var(--dsh-composer-dock-inset)); max-width: calc(var(--dsh-composer-card-max-width) - 4 * var(--dsh-composer-dock-inset)); }',
   '.dgv-divider-btn { cursor: pointer; border-radius: var(--dsw-radius-sm, 6px); transition: color 120ms ease; }',
   '.dgv-divider-btn:hover, .dgv-divider-btn:focus-visible { color: var(--dsw-alias-label-secondary, rgba(255,255,255,0.82)); outline: none; }',
   '.dgv-divider-btn:hover .dgv-divider-label-static, .dgv-divider-btn:focus-visible .dgv-divider-label-static { text-decoration: underline; text-underline-offset: 4px; }',
@@ -1389,6 +1395,30 @@ export function GoalVerifierTurnDivider({ sessionId, turn, ctx, t }: TurnTailSlo
     compaction={record && sessionId && <NativeSummary ctx={ctx} sessionId={sessionId} t={t} turn={turnNumber} record={record} />} />
 }
 
+/** The first pre-step may have no chat turn to anchor a verification divider to. */
+export function GoalPlanningDivider({ progress, labels }: { progress: GoalPlanningProgress; labels: Labels }) {
+  React.useLayoutEffect(acquireStyles, [])
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <div className="dgv-divider-row" role="status" data-goal-planning>
+      <span className="dgv-divider-line" aria-hidden="true" />
+      <span className="dgv-divider-caption">
+        <span className="dgv-divider-label-running">
+          {progress.updating ? labels.updatingTodos : labels.creatingTodos}
+        </span>
+        <span aria-hidden="true" style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+          · {formatGoalDuration(now - progress.startedAt)}
+        </span>
+      </span>
+      <span className="dgv-divider-line" aria-hidden="true" />
+    </div>
+  )
+}
+
 /** Session-scoped dock controller: subscribes to Host SSE and portals badge into GoalBar. */
 export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotProps) {
   const anchorRef = useRef<HTMLSpanElement | null>(null)
@@ -1399,9 +1429,11 @@ export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotP
   const projection = useProjection ? useProjection<GoalProjectionValue>('goal') : undefined
   const projectedActive = projection?.goal?.phase === 'active'
 
-  const shouldShow = snapshot !== null
-    && snapshot.goalActive
+  const active = snapshot !== null && snapshot.sessionId === sessionId && snapshot.goalActive
     && (projectedActive || projection === undefined)
+  const planning = active && snapshot.phase === 'planning' && snapshot.planning
+    && (projection === undefined || projection.goal?.id === snapshot.planning.goalId) ? snapshot.planning : undefined
+  const shouldShow = active
     && ((snapshot.phase === 'waiting' && snapshot.items.length > 0) || snapshot.phase === 'verifying')
 
   // Attach or detach the portal container right before GoalBar's right-aligned actions.
@@ -1444,6 +1476,7 @@ export function GoalVerifierDockObserver({ sessionId, useProjection }: DockSlotP
 
   return (
     <>
+      {planning && <GoalPlanningDivider key={planning.startedAt} progress={planning} labels={labels} />}
       <span ref={anchorRef} data-goal-verifier-anchor style={{ display: 'none' }} />
       {shouldShow && portalTarget !== null && snapshot !== null
         ? createPortal(<WaitStatusBadge snapshot={snapshot} labels={labels} />, portalTarget)
@@ -1947,7 +1980,7 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'goal-verifier-status',
-    order: 11,
+    order: 9,
   }, GoalVerifierDockObserver))
 
   ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
