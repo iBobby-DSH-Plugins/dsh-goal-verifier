@@ -2556,21 +2556,64 @@ describe('verifier-owned Goal plan', () => {
     assert.deepEqual(snapshots(agent).at(-1), [{ content: 'T3 replacement', status: 'completed' }])
   })
 
-  it('does not silently confirm a blocker on review errors, preserves independent work and retries once', async () => {
-    let n = 0
+  it('allows the current PTC batch to finish but blocks all new model steps on outstanding reviews', async () => {
+    let steps = 0, laterCall = false
+    const review = Promise.withResolvers()
+    const ptc = {
+      language: 'typescript',
+      resolve: request => ({ ...request, timeoutMs: 60_000 }),
+      release: async () => {},
+      async run({ bindings }) {
+        await bindings[0].functions.todo_write({ updates: [blocked('T2')] })
+        await bindings[0].functions.todo_write({ updates: [completed('T1')] })
+        laterCall = true
+        return { output: [] }
+      },
+    }
     const { ctx, agent, adapter } = await createRealHarness(req => {
       if (req.purpose === 'goal-planner') return json({ todos: initial })
-      if (req.purpose === 'goal-block-review') return json({ reviews: [] })
+      if (req.purpose === 'goal-block-review') return review.promise
+      if (req.purpose === 'goal-verifier') return terminal('blocked', payload(req).goal.todos)
+      return ++steps === 1 ? toolCallChunks('dispatch', 'run_code', { code: 'update()', description: 'update' })
+        : textChunks('finished remaining work')
+    }, { todo: true, ptc })
+    ctx.goals.create(agent, { objective: 'verify export and hardware' })
+    try {
+      await waitFor(() => laterCall && agent.session.snapshotEvents().some(e => e.type === 'step/end'))
+      assert.equal(steps, 1)
+      assert.equal(snapshots(agent).at(-1)[0].status, 'completed')
+      assert.match(snapshots(agent).at(-1)[1].content, /⏳/)
+      assert.deepEqual(adapter.requests.map(r => r.purpose), ['goal-planner', undefined, 'goal-block-review'])
+    } finally {
+      review.resolve(json({ reviews: [{ id: 'T2', decision: 'confirmed', reason: 'device absent' }] }))
+    }
+    await waitFor(() => ctx.goals.get(agent).phase === 'blocked')
+    assert.match(requestText(adapter.requests[3]), /goal_block_review.*device absent/s)
+    assert.equal(payload(adapter.requests.at(-1)).goal.todos[0].evidence, 'checked T1')
+  })
+
+  it('pauses after exhausted review retries and resumes review before any more generation', async () => {
+    let n = 0, reviews = 0
+    const { ctx, agent, adapter } = await createRealHarness(req => {
+      if (req.purpose === 'goal-planner') return json({ todos: initial })
+      if (req.purpose === 'goal-block-review') return ++reviews <= 2 ? json({ reviews: [] })
+        : json({ reviews: [{ id: 'T2', decision: 'confirmed', reason: 'missing device' }] })
       if (req.purpose === 'goal-verifier') return terminal('blocked', payload(req).goal.todos)
       if (++n === 1) return write('cannot', blocked('T2'))
       if (n === 2) return write('other', completed('T1'))
       return textChunks('only hardware remains')
     }, { todo: true })
     ctx.goals.create(agent, { objective: 'verify export and hardware' })
+    await waitFor(() => ctx.goals.get(agent).activation === 'disarmed' && agent.status === 'idle')
+    assert.equal(n, 1)
+    assert.equal(reviews, 2)
+    assert.match(snapshots(agent).at(-1)[1].content, /⏳/)
+    assert.equal(adapter.requests.filter(o => o.purpose === 'goal-verifier').length, 0)
+    ctx.goals.resume(agent, ctx.goals.get(agent))
     await waitFor(() => ctx.goals.get(agent).phase === 'blocked')
-    assert.equal(adapter.requests.filter(o => o.purpose === 'goal-block-review').length, 2)
-    assert.deepEqual(payload(adapter.requests.at(-1)).goal.pendingReview, ['T2'])
-    assert.match(requestText(adapter.requests.filter(o => !o.purpose)[1]), /Review unavailable/)
+    assert.equal(reviews, 3)
+    assert.deepEqual(payload(adapter.requests.at(-1)).goal.pendingReview, [])
+    assert.match(requestText(adapter.requests.filter(o => !o.purpose)[1]), /missing device/)
   })
 
   it('cancels review on clear, restores the native schema and leaves a new Goal independent', async () => {

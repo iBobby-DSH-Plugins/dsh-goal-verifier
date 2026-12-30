@@ -47,7 +47,7 @@ import { drivable, goalExecutionActive, isPlanModeActive } from './host-contract
 import { beginStartup, recoverHandoffs, previewGoalHandoff, commitCompletedWork, commitHandoff, summarizeGoalStartup, PendingSummaries, useGoalCheckpoint } from './goal-compaction.js'
 import type { Handoff } from './goal-compaction.js'
 import { AdjustmentLog, RequestLog } from './adjustment-log.js'
-import { GoalPlan } from './goal-plan.js'
+import { BlockReviewFailed, GoalPlan } from './goal-plan.js'
 import { managesPlan } from './tool-mask.js'
 import { GoalTodoGuard } from './goal-todo.js'
 import { GoalAdjustments } from './goal-adjustment.js'
@@ -1200,7 +1200,7 @@ export function installGoalVerifierDriver(
       while (goal && managesPlan(agent) && !signal.aborted) {
         try {
           plan = await state.plan.prepare(goal, turn, signal, replacingHistory || !!notice)
-        } catch {
+        } catch (error) {
           if (signal.aborted) return decision
           const current = activeObjective(state)
           if (current?.id === goal.id && current.revision === goal.revision) {
@@ -1208,6 +1208,7 @@ export function installGoalVerifierDriver(
             // Throwing for an automatic claim puts its stale Goal message
             // back in nextTurn, preventing resume from ever being admitted.
             if (messages.some(m => isGoalRoundSource(m.source))) return { kind: 'reject' }
+            if (error instanceof BlockReviewFailed) throw new Error('Goal blocker review failed. Resume the goal to retry.')
             throw new Error('Goal checklist planning failed. Resume the goal to retry.')
           }
         }

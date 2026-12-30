@@ -17,6 +17,7 @@ import { dshHome } from './model-config-store.js'
 
 export const GOAL_PLANNER = __PROMPT_GOAL_PLANNER__
 export const BLOCK_REVIEWER = __PROMPT_BLOCK_REVIEWER__
+export class BlockReviewFailed extends Error {}
 
 declare module '@deepseek-ai/dsh-llm/types' {
   interface LlmRequestPurposeMap {
@@ -55,8 +56,7 @@ export class GoalPlan {
   private receipt?: string
   private sentTurn?: number
   private lastWrite?: number
-  private readonly failed = new Set<string>()
-  private retryAfterResume = true
+  private reviewFailed = false
   private extension?: { goalId: string; revision: number }
 
   constructor(private ctx: HostContext, private agent: Agent, private current: () => GoalView | undefined,
@@ -76,11 +76,10 @@ export class GoalPlan {
     }
     this.controller = new AbortController()
     this.reviewing = undefined
-    this.failed.clear()
+    this.reviewFailed = false
     this.notices = []
     this.receipt = undefined
     this.sentTurn = undefined
-    this.retryAfterResume = true
   }
 
   delivered(receipt: string) {
@@ -172,12 +171,11 @@ export class GoalPlan {
     this.save({ ...prior, ...next, digest: digest(goal),
       pendingReview: prior.pendingReview.filter(id => retained.has(id)),
       history: prior.history.filter(h => h.replacements.every(id => retained.has(id))) })
-    this.retryAfterResume = true
     this.publish()
   }
 
   accept(goal: GoalView, next: Proposal) {
-    this.failed.clear()
+    this.reviewFailed = false
     this.save({ ...next, version: 1, goalId: goal.id, digest: digest(goal), sessionId: this.agent.session.id,
       pendingReview: [], history: this.snapshot(goal)?.history ?? [] })
     this.sentTurn = undefined
@@ -212,15 +210,14 @@ export class GoalPlan {
   /** Start on the status write, not on turn/end. A PTC program need not hold
    * the tool dispatch open. The next pre-step joins the pending review. */
   private review() {
-    if (this.reviewing || !this.plan?.pendingReview.length) return
+    if (this.reviewFailed || this.reviewing || !this.plan?.pendingReview.length) return
     const owner = this.controller.signal
     this.reviewing = this.ctx.agents.withoutInitiator(async () => {
       while (!owner.aborted) {
         const goal = this.current()
         const before = goal && this.snapshot(goal)
         if (!goal || !before?.pendingReview.length) break
-        const ids = before.pendingReview.filter(id => !this.failed.has(id))
-        if (!ids.length) break
+        const ids = before.pendingReview
         try {
           const { reviews } = await this.request('goal-block-review', {
             objective: goal.objective, todos: before.todos, requestedIds: ids,
@@ -249,10 +246,10 @@ export class GoalPlan {
           this.publish()
         } catch {
           if (!owner.aborted) {
-            for (const id of ids) this.failed.add(id)
-            this.notices.push(xml('goal_block_review', { pendingReview: ids, error: 'Review unavailable. Continue independent work.' }))
+            this.reviewFailed = true
             this.ctx.logger.warn('goal-verifier: blocker review unavailable, retaining unconfirmed items')
           }
+          break
         }
       }
     }).finally(() => { if (!owner.aborted) this.reviewing = undefined })
@@ -265,19 +262,16 @@ export class GoalPlan {
     const parsed = updates.safeParse(raw)
     if (!parsed.success) throw new Error('Use unique existing IDs and status only, with evidence for completed or reason for blocked.')
     const changes = parsed.data.updates
-    if (changes.some(u => !plan.todos.some(t => t.id === u.id) || (plan.pendingReview.includes(u.id) && !this.failed.has(u.id)))) {
+    if (changes.some(u => !plan.todos.some(t => t.id === u.id) || plan.pendingReview.includes(u.id))) {
       throw new Error('Unknown TODO ID or blocker review pending.')
     }
-    const pendingReview = plan.pendingReview.filter(id => !changes.some(u => u.id === id))
+    const pendingReview = [...plan.pendingReview]
     const notices: string[] = []
     const todos = plan.todos.map(t => {
       const u = changes.find(entry => entry.id === t.id)
       if (!u) return t
       if (u.status === 'blocked') {
-        if (t.status === 'blocked' && t.reason === u.reason) {
-          if (this.failed.has(t.id)) pendingReview.push(t.id)
-          return t
-        }
+        if (t.status === 'blocked' && t.reason === u.reason) return t
         const key = evidenceKey(plan.todos, t.id)
         const prior = plan.history.findLast(h => h.id === t.id && h.content === t.content
           && h.blocker === u.reason && h.evidenceKey === key)
@@ -291,7 +285,6 @@ export class GoalPlan {
     })
     if (!parallel && todos.filter(t => t.status === 'in_progress').length > 1) throw new Error('Only one active TODO allowed')
     this.save({ ...plan, todos, pendingReview })
-    for (const u of changes) if (u.reason !== plan.todos.find(t => t.id === u.id)?.reason) this.failed.delete(u.id)
     this.notices.push(...notices)
     this.publish()
     this.review()
@@ -299,7 +292,8 @@ export class GoalPlan {
   }
 
   async prepare(goal: GoalView, turn: number, signal: AbortSignal, refresh: boolean): Promise<UserMessage | undefined> {
-    if (this.sentTurn === turn && !refresh && !this.reviewing && !this.notices.length && this.snapshot(goal)) return
+    if (this.sentTurn === turn && !refresh && !this.reviewing && !this.notices.length
+      && this.snapshot(goal)?.pendingReview.length === 0) return
     const owner = AbortSignal.any([signal, this.controller.signal])
     const cancelled = new Promise<undefined>(resolve => {
       if (owner.aborted) resolve(undefined)
@@ -339,12 +333,12 @@ export class GoalPlan {
       this.sentTurn = turn
       refresh = true
     }
-    if (this.retryAfterResume) {
-      this.retryAfterResume = false
-      this.review()
-    }
+    // The current PTC program may finish its batch. No new model step can
+    // start until every blocker has a verdict, including after cold resume.
+    this.review()
     if (this.reviewing) await Promise.race([this.reviewing, cancelled])
     if (owner.aborted || !this.plan) return
+    if (this.plan.pendingReview.length) throw new BlockReviewFailed()
     if (this.sentTurn !== turn) {
       this.publish()
       refresh = true
